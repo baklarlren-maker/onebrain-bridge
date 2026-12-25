@@ -29,10 +29,6 @@ const dwmapi = koffi.load('dwmapi.dll')
 const EnumWindowsProc = koffi.proto('bool __stdcall EnumWindowsProc(uintptr_t hwnd, intptr_t lParam)')
 
 const EnumWindows = user32.func('bool __stdcall EnumWindows(EnumWindowsProc *lpEnumFunc, intptr_t lParam)')
-const EnumChildWindows = user32.func(
-  'bool __stdcall EnumChildWindows(uintptr_t hWndParent, EnumWindowsProc *lpEnumFunc, intptr_t lParam)'
-)
-const GetClientRectRaw = user32.func('bool __stdcall GetClientRect(uintptr_t hwnd, _Out_ RECT *lpRect)')
 const IsWindow = user32.func('bool __stdcall IsWindow(uintptr_t hwnd)')
 const IsWindowVisible = user32.func('bool __stdcall IsWindowVisible(uintptr_t hwnd)')
 const IsIconic = user32.func('bool __stdcall IsIconic(uintptr_t hwnd)')
@@ -252,57 +248,11 @@ export function clearWindowOwner(hwnd: number): void {
 }
 
 /**
- * 零 Owner 无冲突定位：
- * - 不绑定跨进程 GWLP_HWNDPARENT（彻底消除最大化卡死、焦点跳屏、单独启动冲突）；
- * - 仅在最小化/最大化时才调用 SW_RESTORE，消除无谓重绘闪烁；
- * - 若已在目标位置 ±3px 内则不重复搬动，只按需置顶于外壳之上。
+ * 零 Owner 无冲突定位（专为 Chromium/Electron DirectComposition 优化）：
+ * - 严禁跨进程修改 `Intermediate D3D Window`（Chromium GPU 进程按 256px 桶自动管理，外部强改会打断重绘导致留白与卡顿）；
+ * - 仅在最小化/最大化时才调用 SW_RESTORE，并通过单次原子 SetWindowPos 完成尺寸变化，彻底消除多帧 D3D 重分配卡顿；
+ * - 若已在目标位置 ±3px 内则绝不重复改尺寸，仅按需置顶。
  */
-/**
- * 修复豆包等 Chromium/CEF 客户端被外部调整大小或最大化后，
- * GPU 子窗口 `Intermediate D3D Window` 卡在旧尺寸（导致右下大片空白）的 Win32 顽疾。
- * 仅在子窗口与客户区宽高偏差 > 4px 时才同步，正常软件零干预。
- */
-let d3dCollectBuf: number[] | null = null
-const d3dChildEnumCb = koffi.register((child: number | bigint) => {
-  if (d3dCollectBuf) d3dCollectBuf.push(Number(child))
-  return true
-}, koffi.pointer(EnumWindowsProc))
-
-export function getClientSize(hwnd: number): { w: number; h: number } | null {
-  if (!isWindowValid(hwnd) || IsIconic(hwnd)) return null
-  const client = { left: 0, top: 0, right: 0, bottom: 0 }
-  if (!GetClientRectRaw(hwnd, client)) return null
-  return { w: client.right - client.left, h: client.bottom - client.top }
-}
-
-export function syncChromiumD3dChild(hwnd: number): boolean {
-  const sz = getClientSize(hwnd)
-  if (!sz || sz.w < 100 || sz.h < 100) return false
-  const cw = sz.w
-  const ch = sz.h
-
-  let fixed = false
-  const children: number[] = []
-  d3dCollectBuf = children
-  try {
-    EnumChildWindows(hwnd, d3dChildEnumCb, 0)
-  } finally {
-    d3dCollectBuf = null
-  }
-
-  for (const chHwnd of children) {
-    const cls = getWindowClassName(chHwnd)
-    if (cls !== 'Intermediate D3D Window') continue
-    const r = getWindowRect(chHwnd)
-    if (!r) continue
-    if (Math.abs(r.w - cw) > 4 || Math.abs(r.h - ch) > 4) {
-      SetWindowPos(chHwnd, 0, 0, 0, cw, ch, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)
-      fixed = true
-    }
-  }
-  return fixed
-}
-
 export function dockWindowRect(
   hwnd: number,
   target: PhysicalRect,
@@ -331,32 +281,53 @@ export function dockWindowRect(
     Math.abs(cur.h - h) <= 3
 
   if (samePos) {
-    syncChromiumD3dChild(hwnd)
     if (!raiseToTop) return true
     return Boolean(
       SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)
     )
   }
 
-  const flags = SWP_NOACTIVATE | SWP_SHOWWINDOW | (raiseToTop ? 0 : SWP_NOZORDER)
+  const sizeUnchanged =
+    !wasTransitioning &&
+    cur !== null &&
+    Math.abs(cur.w - w) <= 2 &&
+    Math.abs(cur.h - h) <= 2
+
+  const flags =
+    SWP_NOACTIVATE |
+    SWP_SHOWWINDOW |
+    (raiseToTop ? 0 : SWP_NOZORDER) |
+    (sizeUnchanged ? SWP_NOSIZE : 0)
+
   const ok = Boolean(SetWindowPos(hwnd, HWND_TOP, x, y, w, h, flags))
-  if (ok) {
-    syncChromiumD3dChild(hwnd)
+  if (ok && wasTransitioning) {
+    // 仅在刚从最小化/最大化恢复且窗口坐标未落到位时做一次校正，绝不重复触发无谓 resize
     setTimeout(() => {
-      if (wasTransitioning && isWindowValid(hwnd) && !IsIconic(hwnd)) {
-        SetWindowPos(hwnd, HWND_TOP, x, y, w, h, flags)
+      if (!isWindowValid(hwnd) || IsIconic(hwnd) || IsZoomed(hwnd)) return
+      const nowRect = getWindowRect(hwnd)
+      if (
+        !nowRect ||
+        Math.abs(nowRect.x - x) > 6 ||
+        Math.abs(nowRect.y - y) > 6 ||
+        Math.abs(nowRect.w - w) > 6 ||
+        Math.abs(nowRect.h - h) > 6
+      ) {
+        SetWindowPos(hwnd, HWND_TOP, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW | (raiseToTop ? 0 : SWP_NOZORDER))
       }
-      syncChromiumD3dChild(hwnd)
-    }, 120)
+    }, 150)
   }
   return ok
 }
 
-/** 磁吸平滑归位：6 步三次缓出（~96ms），让拖回格位附近松手时有真实磁力吸入感 */
+/**
+ * 零重排磁吸归位：
+ * - 若尺寸一致（纯拖拽回位）：用 4 步纯平移 SWP_NOSIZE 缓动（0 DOM 重排、0 GPU 纹理重建，60fps 丝滑）；
+ * - 若尺寸不同（如刚退出全屏或跨格互换）：一步原子定位，彻底杜绝连续多帧 resize 导致豆包/反重力卡顿。
+ */
 export async function animateWindowToRect(hwnd: number, target: PhysicalRect): Promise<boolean> {
   if (!isWindowValid(hwnd)) return false
   if (IsIconic(hwnd) || IsZoomed(hwnd)) {
-    ShowWindow(hwnd, SW_RESTORE)
+    return dockWindowRect(hwnd, target, true)
   }
   const insets = getInvisibleBorderInsets(hwnd)
   const endX = target.x - insets.left
@@ -367,19 +338,24 @@ export async function animateWindowToRect(hwnd: number, target: PhysicalRect): P
   const start = getWindowRect(hwnd)
   if (!start) return dockWindowRect(hwnd, target, true)
 
-  const steps = 6
+  const sameSize = Math.abs(start.w - endW) <= 8 && Math.abs(start.h - endH) <= 8
+  if (!sameSize) {
+    return dockWindowRect(hwnd, target, true)
+  }
+
+  // 纯平移 SWP_NOSIZE：零重排、零 D3D 重建，丝滑磁吸回位
+  const steps = 4
   for (let i = 1; i <= steps; i++) {
     const t = i / steps
     const ease = 1 - Math.pow(1 - t, 3)
     const cx = Math.round(start.x + (endX - start.x) * ease)
     const cy = Math.round(start.y + (endY - start.y) * ease)
-    const cw = Math.round(start.w + (endW - start.w) * ease)
-    const ch = Math.round(start.h + (endH - start.h) * ease)
-    SetWindowPos(hwnd, HWND_TOP, cx, cy, cw, ch, SWP_NOACTIVATE | SWP_SHOWWINDOW)
-    if (i < steps) await new Promise((r) => setTimeout(r, 14))
+    SetWindowPos(hwnd, HWND_TOP, cx, cy, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)
+    if (i < steps) await new Promise((r) => setTimeout(r, 12))
   }
-  syncChromiumD3dChild(hwnd)
-  setTimeout(() => syncChromiumD3dChild(hwnd), 140)
+  if (Math.abs(start.w - endW) > 2 || Math.abs(start.h - endH) > 2) {
+    SetWindowPos(hwnd, HWND_TOP, endX, endY, endW, endH, SWP_NOACTIVATE | SWP_SHOWWINDOW)
+  }
   return true
 }
 

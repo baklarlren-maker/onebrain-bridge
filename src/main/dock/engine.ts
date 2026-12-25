@@ -8,7 +8,6 @@ import {
   dockWindowRect,
   enumTopLevelWindows,
   focusWindow,
-  getClientSize,
   getVisibleFrameRect,
   getWindowRect,
   isLeftMouseDown,
@@ -17,7 +16,6 @@ import {
   isWindowValid,
   minimizeWindow,
   raiseWindowNoActivate,
-  syncChromiumD3dChild,
   type NativeWindowInfo
 } from './win32'
 
@@ -33,8 +31,6 @@ export interface ManagedWindow {
   lastTarget: PhysicalRect | null
   lastScale: number
   dragging: boolean
-  lastClientKey: string
-  lastD3dSyncAt: number
 }
 
 export interface MagnetTickResult {
@@ -160,9 +156,7 @@ export class DockEngine {
         attach: prev?.hwnd === win.hwnd ? prev.attach : 'snapped',
         lastTarget: prev?.hwnd === win.hwnd ? prev.lastTarget : null,
         lastScale: prev?.hwnd === win.hwnd ? prev.lastScale : 1,
-        dragging: prev?.hwnd === win.hwnd ? prev.dragging : false,
-        lastClientKey: prev?.hwnd === win.hwnd ? prev.lastClientKey : '',
-        lastD3dSyncAt: prev?.hwnd === win.hwnd ? prev.lastD3dSyncAt : 0
+        dragging: prev?.hwnd === win.hwnd ? prev.dragging : false
       }
       this.managed.set(slot, entry)
       out[slot] = entry
@@ -283,25 +277,11 @@ export class DockEngine {
     return this.getManaged(slot)?.hwnd
   }
 
-  private maybeSyncD3d(m: ManagedWindow, now: number): void {
-    const sz = getClientSize(m.hwnd)
-    const key = sz ? `${sz.w}x${sz.h}` : ''
-    if (key && key !== m.lastClientKey) {
-      m.lastClientKey = key
-      m.lastD3dSyncAt = now
-      syncChromiumD3dChild(m.hwnd)
-    } else if (now - m.lastD3dSyncAt > 2500) {
-      m.lastD3dSyncAt = now
-      syncChromiumD3dChild(m.hwnd)
-    }
-  }
-
   /**
-   * 磁吸巡检（每 150ms 调用，支持归位回吸 + 跨格位互换上报 + 远距自由脱壳 + 节流 D3D 画布自愈）。
-   * 注意：跨格互换只返回 swappedPair，由主进程交换布局槽位坐标置换表，永远保持 this.managed 以应用身份索引。
+   * 磁吸巡检（每 150ms 调用，支持归位回吸 + 跨格位互换上报 + 远距自由脱壳）。
+   * 注意：不触碰 Chromium GPU 子窗口；从最大化还原时单次原子归位，彻底消除缩放卡顿。
    */
   async tickMagnet(): Promise<MagnetTickResult> {
-    const now = Date.now()
     const mouseDown = isLeftMouseDown()
     const justReleased = this.lastMouseDown && !mouseDown
     this.lastMouseDown = mouseDown
@@ -322,7 +302,6 @@ export class DockEngine {
       const maxed = isWindowMaximized(m.hwnd)
       if (maxed) {
         hasMaximizedApp = true
-        this.maybeSyncD3d(m, now)
         if (m.attach !== 'maximized') {
           m.attach = 'maximized'
           m.dragging = false
@@ -331,14 +310,10 @@ export class DockEngine {
         continue
       } else if (m.attach === 'maximized') {
         m.attach = 'snapped'
-        await animateWindowToRect(m.hwnd, m.lastTarget)
+        dockWindowRect(m.hwnd, m.lastTarget, true)
         snappedSlot = m.slot
         changed = true
         continue
-      }
-
-      if (!mouseDown && m.attach === 'snapped') {
-        this.maybeSyncD3d(m, now)
       }
 
       const actual = getVisibleFrameRect(m.hwnd) ?? getWindowRect(m.hwnd)
