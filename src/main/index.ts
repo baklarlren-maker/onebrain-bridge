@@ -56,6 +56,7 @@ import {
   type SlotId,
   type StageLayoutPref,
   type ThemeId,
+  type UtilSlotId,
   type VpnState
 } from '../shared/types'
 
@@ -83,8 +84,12 @@ let modeOverride: 'auto' | LayoutMode = 'auto'
 let deck: DeckId = 1
 let preset: PresetId = 'default'
 let focus: SlotId | null = null
+let popoutSlot: NativeSlotId | null = null
 let stageViewMode: StageLayoutPref = 'tabs'
 let activeStageSlot: Partial<Record<DeckId, SlotId>> = { 1: 'doubao', 2: 'feishuWiki' }
+let utilViewMode: StageLayoutPref = 'tabs'
+let activeUtilSlot: UtilSlotId = 'obsidian'
+let sidebarCollapsed = false
 let miniSlot: SlotId | null = null
 let magnet: MagnetPreview = { targetSlot: null, draggedSlot: null, kind: null }
 let hasMaximizedApp = false
@@ -103,6 +108,7 @@ let cachedRadarSettings: RadarSettings = {
 let cachedObsidianVaults: ObsidianVaultInfo[] = []
 let activeTrayCallbacks: {
   onShowBridge: () => void
+  onAssembleBridge: () => void
   onRedockAll: () => void
   onToggleSound: () => void
   onQuit: () => void
@@ -210,8 +216,12 @@ function getShellState(shellInst: ShellInstance): ShellState {
     deck,
     preset,
     focus,
+    popoutSlot,
     stageViewMode,
     activeStageSlot,
+    utilViewMode,
+    activeUtilSlot,
+    sidebarCollapsed,
     magnet,
     magnetTarget: magnet.targetSlot,
     hasMaximizedApp,
@@ -306,7 +316,10 @@ function recomputeLayouts(): void {
       preset,
       focus,
       stageViewMode,
-      activeStageSlot
+      activeStageSlot,
+      utilViewMode,
+      activeUtilSlot,
+      sidebarCollapsed
     })
     s.layout = applySlotSwaps(base)
   }
@@ -315,7 +328,7 @@ function recomputeLayouts(): void {
 function syncReturnPill(): void {
   if (!returnPillWin || returnPillWin.isDestroyed()) return
   const primaryVisible = shells[0] && !shells[0].win.isDestroyed() && shells[0].win.isVisible()
-  const shouldShow = booted && Boolean(primaryVisible) && (hasMaximizedApp || focus !== null)
+  const shouldShow = booted && Boolean(primaryVisible) && (hasMaximizedApp || focus !== null || popoutSlot !== null)
   if (!shouldShow) {
     if (returnPillWin.isVisible()) returnPillWin.hide()
     return
@@ -339,6 +352,7 @@ function syncDocking(options: { force?: boolean } = {}): void {
       return {
         hwnd: s.hwnd,
         originDip: { x: cb.x, y: cb.y },
+        sizeDip: { w: cb.width, h: cb.height },
         scaleFactor: disp.scaleFactor,
         layout: s.layout
       }
@@ -347,7 +361,8 @@ function syncDocking(options: { force?: boolean } = {}): void {
   if (activeShells.length > 0 && booted) {
     dockStatuses = dockEngine.applyLayout(loaded.config.apps, activeShells, {
       force: options.force,
-      suppressRaise: isModalOpen()
+      suppressRaise: isModalOpen(),
+      popoutSlot
     })
     hasMaximizedApp = Object.values(dockStatuses).some((d) => d?.status === 'maximized')
   }
@@ -454,15 +469,88 @@ function restoreEverythingToBridge(forceRedock = true): void {
   if (now - lastRestoreAt < 350) return
   lastRestoreAt = now
   focus = null
+  popoutSlot = null
   hasMaximizedApp = false
-  for (const s of shells) {
+  for (let i = 0; i < shells.length; i++) {
+    const s = shells[i]
     if (!s.win.isDestroyed()) {
       if (s.win.isMinimized()) s.win.restore()
       s.win.show()
+      if (i === 0) s.win.focus()
     }
   }
   syncDocking({ force: forceRedock })
   emitFx({ type: 'teleport', label: '已归位星桥' })
+}
+
+/**
+ * 一键召唤回并整理归位完整星桥（Summon & Assemble）：
+ * 1. 清除一切全屏、聚焦、弹起与脱壳混乱状态，回到完整主甲板形态；
+ * 2. 扫描并召回所有已运行工具（含最小化、后台或从桌面单开的应用）吸附回各自自适应格位；
+ * 3. 可选补齐未启动的核心工具并在 3 秒后自动吸入。
+ */
+async function assembleFullBridge(opts: { launchMissing?: boolean } = {}): Promise<{
+  ok: boolean
+  summonedCount: number
+  names: string[]
+  missingCount: number
+}> {
+  focus = null
+  popoutSlot = null
+  hasMaximizedApp = false
+  slotSwapHistory = []
+  preset = 'default'
+  deck = 1
+
+  const displays = getDisplayDescriptors()
+  for (let i = 0; i < shells.length; i++) {
+    const s = shells[i]
+    if (s.win.isDestroyed()) continue
+    if (s.win.isMinimized()) s.win.restore()
+    if (s.win.isMaximized()) s.win.unmaximize()
+    const d = displays[i] ?? displays[0]
+    if (d) {
+      s.win.setBounds(
+        { x: d.workArea.x, y: d.workArea.y, width: d.workArea.w, height: d.workArea.h },
+        false
+      )
+    }
+    s.win.show()
+    if (i === 0) s.win.focus()
+  }
+
+  emitFx({ type: 'warp', label: '🧲 星桥一键集结归位' })
+  syncDocking({ force: true })
+
+  const summonedNames: string[] = []
+  const missingEntries: Array<{ key: string; entry: LoadedConfig['config']['apps'][string] }> = []
+
+  for (const [key, entry] of Object.entries(loaded.config.apps)) {
+    const st = dockStatuses[entry.slot]
+    if (st && st.status !== 'missing') {
+      summonedNames.push(entry.label)
+    } else if (!entry.windowIndex) {
+      missingEntries.push({ key, entry })
+    }
+  }
+
+  if (opts.launchMissing && missingEntries.length > 0) {
+    for (const m of missingEntries) {
+      launchSingleApp(m.entry)
+    }
+    setTimeout(() => {
+      syncDocking({ force: true })
+      emitFx({ type: 'teleport', label: '⚡ 补齐工具已吸附入位' })
+    }, 3200)
+  }
+
+  persistPrefs()
+  return {
+    ok: true,
+    summonedCount: summonedNames.length,
+    names: summonedNames,
+    missingCount: missingEntries.length
+  }
 }
 
 function toggleBridgeVisibility(): void {
@@ -505,7 +593,10 @@ function createShellWindow(desc: DisplayDescriptor, role: ShellRole): ShellInsta
     preset,
     focus,
     stageViewMode,
-    activeStageSlot
+    activeStageSlot,
+    utilViewMode,
+    activeUtilSlot,
+    sidebarCollapsed
   })
 
   const inst: ShellInstance = { role, displayId: desc.id, win, hwnd, layout }
@@ -523,15 +614,23 @@ function createShellWindow(desc: DisplayDescriptor, role: ShellRole): ShellInsta
   win.on('unmaximize', scheduleMoveResizeSync)
   win.on('minimize', () => dockEngine.resetDragState())
   win.on('restore', scheduleMoveResizeSync)
-  win.on('focus', () => {
+  const scheduleZGuard = (delayMs = 45): void => {
     if (!booted || isModalOpen()) return
     if (focusRaiseTimer) clearTimeout(focusRaiseTimer)
     focusRaiseTimer = setTimeout(() => {
       focusRaiseTimer = null
       if (!booted || isModalOpen() || win.isDestroyed() || win.isMinimized() || !win.isVisible()) return
-      dockEngine.raiseSnappedVisible()
-    }, 90)
-  })
+      dockEngine.ensureBridgeZOrder()
+    }, delayMs)
+  }
+
+  win.on('focus', () => scheduleZGuard(45))
+  // 捕获已聚焦状态下的再次点击（WM_MOUSEACTIVATE=0x0021），防止点击侧栏/顶部按钮时外壳盖住已吸附实窗
+  try {
+    win.hookWindowMessage(0x0021, () => scheduleZGuard(45))
+  } catch {
+    // 非 Windows 平台忽略
+  }
   win.on('close', (e) => {
     if (!quitting && !isSmokeMode) {
       e.preventDefault()
@@ -556,6 +655,9 @@ function rebuildShellsForDisplays(): void {
   if (saved?.preset) preset = saved.preset
   if (saved?.modeOverride) modeOverride = saved.modeOverride
   if (saved?.stageViewMode) stageViewMode = saved.stageViewMode
+  if (saved?.utilViewMode) utilViewMode = saved.utilViewMode
+  if (saved?.activeUtilSlot) activeUtilSlot = saved.activeUtilSlot
+  if (typeof saved?.sidebarCollapsed === 'boolean') sidebarCollapsed = saved.sidebarCollapsed
   if (saved?.theme) theme = saved.theme
   if (saved?.fxTier) fxTier = saved.fxTier
   if (saved?.companionStyle) companionStyle = saved.companionStyle
@@ -597,6 +699,9 @@ function persistPrefs(): void {
       preset,
       modeOverride,
       stageViewMode,
+      utilViewMode,
+      activeUtilSlot,
+      sidebarCollapsed,
       theme,
       fxTier,
       companionStyle,
@@ -767,6 +872,9 @@ function startMagnetWatcher(): void {
     magnetTickBusy = true
     try {
       const res = await dockEngine.tickMagnet()
+      if (!isModalOpen()) {
+        dockEngine.ensureBridgeZOrder()
+      }
       const maxChanged = res.hasMaximizedApp !== hasMaximizedApp
       magnet = res.magnet
       hasMaximizedApp = res.hasMaximizedApp
@@ -905,9 +1013,23 @@ async function runBootSequence(): Promise<void> {
 
   booted = true
   webViews.setOverlayPaused(isModalOpen())
+  if (!isSmokeMode && shells[0] && !shells[0].win.isDestroyed()) {
+    if (!shells[0].win.isVisible()) shells[0].win.show()
+    shells[0].win.focus()
+  }
   syncDocking({ force: true })
+  if (!isSmokeMode) {
+    setTimeout(() => {
+      if (booted && !isModalOpen()) dockEngine.ensureBridgeZOrder()
+    }, 180)
+  }
   const dockedCount = Object.values(dockStatuses).filter(
-    (d) => d?.status === 'docked' || d?.status === 'overflow' || d?.status === 'hidden'
+    (d) =>
+      d?.status === 'docked' ||
+      d?.status === 'portal' ||
+      d?.status === 'popout' ||
+      d?.status === 'overflow' ||
+      d?.status === 'hidden'
   ).length
   setItem('dock', { status: 'ok', detail: `已接入 ${dockedCount} 个原生窗口（跨格位磁吸在线）` })
 
@@ -995,6 +1117,7 @@ if (!gotLock) {
 
     const trayCallbacks = {
       onShowBridge: () => restoreEverythingToBridge(true),
+      onAssembleBridge: () => void assembleFullBridge({ launchMissing: false }),
       onRedockAll: () => syncDocking({ force: true }),
       onToggleSound: () => {
         sound = !sound
@@ -1016,6 +1139,7 @@ if (!gotLock) {
         deck = next
         preset = 'default'
         focus = null
+        popoutSlot = null
         persistPrefs()
         syncDocking()
       },
@@ -1024,19 +1148,55 @@ if (!gotLock) {
         deck = d
         preset = 'default'
         focus = null
+        popoutSlot = null
         emitFx({ type: 'teleport', toSlot: slot })
         syncDocking()
       },
       setStageViewMode: (next) => {
         stageViewMode = next
         focus = null
+        popoutSlot = null
+        // 窄屏切回大格时恢复右侧栏，切到并排时由约束感知布局自动收折磁吸边轨
+        if (next === 'tabs' && (shells[0]?.win.getContentBounds().width ?? 1920) < 1760) {
+          sidebarCollapsed = false
+        }
         persistPrefs()
         syncDocking({ force: true })
       },
+      setUtilSlot: (slot) => {
+        activeUtilSlot = slot
+        popoutSlot = null
+        emitFx({ type: 'teleport', toSlot: slot })
+        persistPrefs()
+        syncDocking({ force: true })
+      },
+      setUtilViewMode: (next) => {
+        utilViewMode = next
+        popoutSlot = null
+        emitFx({ type: 'warp', label: next === 'split' ? '工具舱三并排自适应' : '工具舱单窗大格' })
+        persistPrefs()
+        syncDocking({ force: true })
+      },
+      setSidebarCollapsed: (collapsed) => {
+        sidebarCollapsed = collapsed
+        const w = shells[0]?.win.getContentBounds().width ?? 1920
+        if (!collapsed && w < 1760 && mode === 'deck' && deck === 1 && stageViewMode === 'split') {
+          stageViewMode = 'tabs'
+        }
+        persistPrefs()
+        syncDocking({ force: true })
+      },
+      popoutPortal: (slot) => {
+        popoutSlot = popoutSlot === slot ? null : slot
+        if (popoutSlot) emitFx({ type: 'teleport', toSlot: popoutSlot, label: '展开实窗交互' })
+        syncDocking()
+      },
+      assembleBridge: (opts) => assembleFullBridge(opts),
       setPreset: (next) => {
         emitFx({ type: 'warp', label: next })
         preset = next
         focus = null
+        popoutSlot = null
         persistPrefs()
         syncDocking()
       },
@@ -1048,6 +1208,7 @@ if (!gotLock) {
         syncDocking()
       },
       toggleFocus: (slot) => {
+        popoutSlot = null
         if (!slot || focus === slot) {
           focus = null
         } else {
@@ -1082,7 +1243,15 @@ if (!gotLock) {
         emitFx({ type: 'teleport', toSlot: slot, label: `🧲 ${SLOT_LABELS[slot]} 已吸回` })
         syncDocking()
       },
-      focusSlot: (slot) => void dockEngine.focusSlot(slot),
+      focusSlot: (slot) => {
+        if (dockStatuses[slot]?.status === 'portal') {
+          popoutSlot = slot
+          emitFx({ type: 'teleport', toSlot: slot, label: '展开实窗交互' })
+          syncDocking()
+        } else {
+          void dockEngine.focusSlot(slot)
+        }
+      },
       detachSlot: (slot) => {
         dockEngine.detachSlot(slot)
         syncDocking()
@@ -1319,6 +1488,7 @@ if (!gotLock) {
           }
         },
         onRedockAll: () => syncDocking({ force: true }),
+        onAssembleBridge: () => void assembleFullBridge({ launchMissing: false }),
         onRestoreToBridge: () => restoreEverythingToBridge(true),
         onToggleBridgeVisibility: toggleBridgeVisibility
       })

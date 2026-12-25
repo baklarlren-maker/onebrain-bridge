@@ -28,6 +28,8 @@ export const RightSidebar: React.FC = React.memo(() => {
   const setTopoExpanded = useBridgeStore((s) => s.setTopoExpanded)
   const selectedNode = useBridgeStore((s) => s.selectedEnsembleNode)
   const setSelectedNode = useBridgeStore((s) => s.setSelectedEnsembleNode)
+  const sidebarDrawerOpen = useBridgeStore((s) => s.sidebarDrawerOpen)
+  const setSidebarDrawerOpen = useBridgeStore((s) => s.setSidebarDrawerOpen)
   const coolingMap = useBridgeStore((s) => s.coolingMap)
   const triggerCooling = useBridgeStore((s) => s.triggerCooling)
   const flashToast = useBridgeStore((s) => s.flashToast)
@@ -81,6 +83,132 @@ export const RightSidebar: React.FC = React.memo(() => {
     flashToast(res.detail ?? '已派发 M8 独立审稿至 Gemini')
   }
 
+  // 右侧栏收折为 14px 磁吸边轨模式（豆包 + Gemini 小屏零溢出并排时自动启用）
+  if (layout.regions.sidebarRail) {
+    const rail = layout.regions.sidebarRail
+    return (
+      <>
+        <button
+          className={`edge-rail-strip ${sidebarDrawerOpen ? 'open' : ''}`}
+          style={{ left: rail.x, top: rail.y, width: rail.w, height: rail.h }}
+          onClick={() => setSidebarDrawerOpen(!sidebarDrawerOpen)}
+          title="点击滑出右侧项目进度 / 任务板 / 星桥星图抽屉（不打断并排格局）"
+        >
+          <span className="edge-rail-arrow">{sidebarDrawerOpen ? '▸' : '◂'}</span>
+          <span className="edge-rail-label">侧栏</span>
+          {board.length > 0 && <span className="edge-rail-badge">{board.length}</span>}
+        </button>
+
+        {sidebarDrawerOpen && (
+          <div className="sidebar-drawer-overlay" onClick={() => setSidebarDrawerOpen(false)}>
+            <div className="sidebar-drawer-panel" onClick={(e) => e.stopPropagation()}>
+              <div className="side-head">
+                <span>✦ 星桥指挥侧栏（浮层抽屉）</span>
+                <div style={{ display: 'flex', gap: 4 }}>
+                  <button
+                    className="mini-btn accent"
+                    title="固定展开侧栏（小屏下上方将切回单窗大格）"
+                    onClick={() => {
+                      setSidebarDrawerOpen(false)
+                      void window.starbridge.setSidebarCollapsed(false)
+                    }}
+                  >
+                    📌 固定展开
+                  </button>
+                  <button className="mini-btn" onClick={() => setSidebarDrawerOpen(false)}>
+                    ×
+                  </button>
+                </div>
+              </div>
+              <div className="drawer-scroll-body">
+                <div className="drawer-section-title">项目进度 ({projects.length})</div>
+                {projects.map((p) => (
+                  <div key={p.id} className="repo-card">
+                    <div className="repo-card-top">
+                      <span className="repo-name">{p.name}</span>
+                      <span className="repo-badges">
+                        {p.error ? '异常' : `↑${p.ahead} ↓${p.behind} ✎${p.changes}`}
+                      </span>
+                    </div>
+                    <div className="repo-actions">
+                      <button
+                        className="mini-btn accent"
+                        onClick={async () => {
+                          setSidebarDrawerOpen(false)
+                          const res = await window.starbridge.dispatchText({
+                            to: 'command',
+                            text: p.continuePrompt,
+                            from: p.name,
+                            ensembleId: p.id,
+                            kind: 'continue'
+                          })
+                          flashToast(res.detail ?? '已填进总控')
+                        }}
+                      >
+                        🚀 立即继续
+                      </button>
+                      <button
+                        className="mini-btn"
+                        onClick={() => void window.starbridge.openPathExternal(p.repoPath)}
+                      >
+                        目录
+                      </button>
+                      <button
+                        className="mini-btn"
+                        onClick={() => void window.starbridge.openRepoInDesktop(p.repoPath)}
+                      >
+                        GH
+                      </button>
+                    </div>
+                  </div>
+                ))}
+
+                <div className="drawer-section-title" style={{ marginTop: 6 }}>
+                  共享编队 & STE 派单器
+                </div>
+                {sharedEnsembles.length > 0 && (
+                  <div className="shared-ensemble-strip">
+                    {sharedEnsembles.map((ens) => (
+                      <button
+                        key={ens.id}
+                        className="shared-pill"
+                        onClick={async () => {
+                          setSidebarDrawerOpen(false)
+                          const res = await window.starbridge.triggerEnsemble(ens.id)
+                          flashToast(res.detail ?? `已触发 ${ens.name}`)
+                        }}
+                      >
+                        ● {ens.shortLabel}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <SteComposer />
+
+                <div className="drawer-section-title" style={{ marginTop: 6 }}>
+                  星桥指挥星图
+                  <button
+                    className="mini-btn"
+                    style={{ marginLeft: 6 }}
+                    onClick={() => {
+                      setSidebarDrawerOpen(false)
+                      setTopoExpanded(true)
+                    }}
+                  >
+                    全屏展开
+                  </button>
+                </div>
+                <div style={{ height: 220 }}>
+                  <TopologyGraph onJumpDeck={(d) => void window.starbridge.setDeck(d)} />
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </>
+    )
+  }
+
   return (
     <>
       {/* 右侧栏 1：项目进度卡 & METR 共享编队任务板 */}
@@ -100,16 +228,16 @@ export const RightSidebar: React.FC = React.memo(() => {
                 className={`side-tab ${projTab === 'projects' ? 'active' : ''}`}
                 onClick={() => setProjTab('projects')}
               >
-                项目进度
+                项目
               </button>
               <button
                 className={`side-tab ${projTab === 'board' ? 'active' : ''}`}
                 onClick={() => setProjTab('board')}
               >
-                任务板 ({board.length})
+                任务板({board.length})
               </button>
             </div>
-            <div style={{ display: 'flex', gap: 4 }}>
+            <div style={{ display: 'flex', gap: 3, flexShrink: 0 }}>
               <button
                 className="mini-btn accent"
                 title="接入新的子项目文件夹"
@@ -118,10 +246,21 @@ export const RightSidebar: React.FC = React.memo(() => {
                   if (res.added) flashToast(`已接入新子项目：${res.name}`)
                 }}
               >
-                + 项目
+                +
               </button>
-              <button className="mini-btn" onClick={() => void window.starbridge.refreshProjects()}>
-                刷新
+              <button
+                className="mini-btn"
+                title="刷新项目与 Git 状态"
+                onClick={() => void window.starbridge.refreshProjects()}
+              >
+                ↻
+              </button>
+              <button
+                className="mini-btn"
+                title="收折右侧栏为 14px 磁吸边轨（为并排主战区腾出宽度）"
+                onClick={() => void window.starbridge.setSidebarCollapsed(true)}
+              >
+                ▸
               </button>
             </div>
           </div>
@@ -395,6 +534,10 @@ export const RightSidebar: React.FC = React.memo(() => {
             ) : (
               <>
                 <ul className="guide-list">
+                  <li>
+                    <span>一键召回并归位完整星桥</span>
+                    <kbd>Ctrl+Alt+Home</kbd>
+                  </li>
                   <li>
                     <span>切换 4 块甲板（零冲突）</span>
                     <kbd>Ctrl+Alt+1~4</kbd>

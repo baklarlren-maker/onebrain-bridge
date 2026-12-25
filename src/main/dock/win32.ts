@@ -22,6 +22,19 @@ const RECT = koffi.struct('RECT', {
   bottom: 'long'
 })
 
+const POINT = koffi.struct('WIN_POINT', {
+  x: 'long',
+  y: 'long'
+})
+
+const MINMAXINFO = koffi.struct('WIN_MINMAXINFO', {
+  ptReserved: POINT,
+  ptMaxSize: POINT,
+  ptMaxPosition: POINT,
+  ptMinTrackSize: POINT,
+  ptMaxTrackSize: POINT
+})
+
 const user32 = koffi.load('user32.dll')
 const kernel32 = koffi.load('kernel32.dll')
 const dwmapi = koffi.load('dwmapi.dll')
@@ -35,6 +48,7 @@ const IsIconic = user32.func('bool __stdcall IsIconic(uintptr_t hwnd)')
 const IsZoomed = user32.func('bool __stdcall IsZoomed(uintptr_t hwnd)')
 const GetAsyncKeyState = user32.func('int16_t __stdcall GetAsyncKeyState(int vKey)')
 const GetForegroundWindowRaw = user32.func('uintptr_t __stdcall GetForegroundWindow()')
+const GetWindowRaw = user32.func('uintptr_t __stdcall GetWindow(uintptr_t hwnd, uint32_t uCmd)')
 const GetWindowTextLengthW = user32.func('int __stdcall GetWindowTextLengthW(uintptr_t hwnd)')
 const GetWindowTextW = user32.func('int __stdcall GetWindowTextW(uintptr_t hwnd, _Out_ uint16_t *buf, int maxCount)')
 const GetClassNameW = user32.func('int __stdcall GetClassNameW(uintptr_t hwnd, _Out_ uint16_t *buf, int maxCount)')
@@ -51,6 +65,9 @@ const BringWindowToTop = user32.func('bool __stdcall BringWindowToTop(uintptr_t 
 const GetWindowLongPtrW = user32.func('intptr_t __stdcall GetWindowLongPtrW(uintptr_t hwnd, int nIndex)')
 const SetWindowLongPtrW = user32.func(
   'intptr_t __stdcall SetWindowLongPtrW(uintptr_t hwnd, int nIndex, intptr_t dwNewLong)'
+)
+const SendMessageTimeoutWMinMax = user32.func(
+  'uintptr_t __stdcall SendMessageTimeoutW(uintptr_t hWnd, uint32_t Msg, uintptr_t wParam, _Inout_ WIN_MINMAXINFO *lParam, uint32_t fuFlags, uint32_t uTimeout, _Out_ uintptr_t *lpdwResult)'
 )
 
 const OpenProcess = kernel32.func(
@@ -238,6 +255,59 @@ export function enumTopLevelWindows(excludeHwnds: Set<number> = new Set()): Nati
   return results
 }
 
+const WM_GETMINMAXINFO = 0x0024
+const SMTO_ABORTIFHUNG = 0x0002
+
+/** 非阻塞查询窗口真实 OS 最小宽高（DIP），超时 120ms 自动回退避免卡主进程 */
+export function getWindowMinTrackSizeDip(
+  hwnd: number,
+  scaleFactor: number
+): { w: number; h: number } | null {
+  if (!isWindowValid(hwnd)) return null
+  try {
+    const mmi = {
+      ptReserved: { x: 0, y: 0 },
+      ptMaxSize: { x: 0, y: 0 },
+      ptMaxPosition: { x: 0, y: 0 },
+      ptMinTrackSize: { x: 0, y: 0 },
+      ptMaxTrackSize: { x: 0, y: 0 }
+    }
+    const res = [0]
+    const ok = SendMessageTimeoutWMinMax(hwnd, WM_GETMINMAXINFO, 0, mmi, SMTO_ABORTIFHUNG, 120, res)
+    if (!ok) return null
+    const s = Math.max(1, scaleFactor)
+    const w = Math.round(mmi.ptMinTrackSize.x / s)
+    const h = Math.round(mmi.ptMinTrackSize.y / s)
+    if (w < 80 && h < 80) return null
+    return { w, h }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 将超宽/超高原生窗无痕收入星桥外壳正后方（不最小化），
+ * 使 Windows DWM 保持 60fps 实时合成画布供 DwmRegisterThumbnail 缩放渲染，同时零像素探出外壳边界。
+ */
+export function tuckWindowBehindShell(
+  hwnd: number,
+  shellHwnd: number,
+  physRect: PhysicalRect
+): boolean {
+  if (!isWindowValid(hwnd) || !isWindowValid(shellHwnd)) return false
+  if (IsIconic(hwnd) || IsZoomed(hwnd)) {
+    ShowWindow(hwnd, SW_RESTORE)
+  }
+  const insets = getInvisibleBorderInsets(hwnd)
+  const x = physRect.x - insets.left
+  const y = physRect.y - insets.top
+  const w = physRect.w + insets.left + insets.right
+  const h = physRect.h + insets.top + insets.bottom
+  return Boolean(
+    SetWindowPos(hwnd, shellHwnd, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW)
+  )
+}
+
 export function clearWindowOwner(hwnd: number): void {
   if (!isWindowValid(hwnd)) return
   try {
@@ -364,6 +434,72 @@ export function raiseWindowNoActivate(hwnd: number): boolean {
   return Boolean(
     SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)
   )
+}
+
+/** 保持后台 DWM 源窗紧贴外壳正后方（不改尺寸、不抢焦点） */
+export function keepWindowBehindShell(hwnd: number, shellHwnd: number): boolean {
+  if (!isWindowValid(hwnd) || !isWindowValid(shellHwnd) || IsIconic(hwnd)) return false
+  return Boolean(
+    SetWindowPos(hwnd, shellHwnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+  )
+}
+
+const GW_HWNDNEXT = 2
+
+/** 检查外壳当前是否压在了任意已吸附实窗上方（O(N) 极轻检查，Chrome 在最顶时返回 false 绝不抢焦） */
+export function isShellAboveAny(shellHwnd: number, targetHwnds: number[]): boolean {
+  if (!isWindowValid(shellHwnd) || IsIconic(shellHwnd) || targetHwnds.length === 0) return false
+  const wanted = new Set(targetHwnds.filter((h) => h && h !== shellHwnd && isWindowValid(h) && !IsIconic(h)))
+  if (wanted.size === 0) return false
+  let cur = Number(GetWindowRaw(shellHwnd, GW_HWNDNEXT))
+  let guard = 0
+  while (cur && guard++ < 160) {
+    if (wanted.has(cur)) return true
+    cur = Number(GetWindowRaw(cur, GW_HWNDNEXT))
+  }
+  return false
+}
+
+/**
+ * 确定性三层 Z 序链式编排（零焦点抢夺、零跨进程 HWND_TOP 越权拦截）：
+ * Windows 11 禁止非置顶他进程窗口以 SWP_NOACTIVATE 越过当前前景外壳(shellHwnd)，但完全允许插入其正下方并让外壳自我下移一位：
+ * 1. 可选将 shellHwnd 锚定到顶端；
+ * 2. 依次将所有 popout/snapped 实窗通过 SetWindowPos(h, prev) 紧贴串联在 shellHwnd 正下方（全部稳压 Chrome 等无关窗）；
+ * 3. 若至少有一个实窗串联成功，仅将 shellHwnd 自身精准下移到链路末端最后一个实窗的正下方（外壳不失焦、不盖实窗、稳压 Chrome）；
+ * 4. 将所有后台 DWM 源窗紧贴串联在 shellHwnd 正后方（保活 60fps 且零像素探出）。
+ */
+export function stackBridgeLayers(
+  shellHwnd: number,
+  snappedHwnds: number[],
+  tuckedPortals: Array<{ hwnd: number; phys?: PhysicalRect }>,
+  raiseShellFirst = true
+): void {
+  if (!isWindowValid(shellHwnd) || IsIconic(shellHwnd)) return
+  if (raiseShellFirst) {
+    raiseWindowNoActivate(shellHwnd)
+  }
+
+  let prev = shellHwnd
+  for (const h of snappedHwnds) {
+    if (!isWindowValid(h) || IsIconic(h) || h === shellHwnd) continue
+    const ok = Boolean(
+      SetWindowPos(h, prev, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)
+    )
+    if (ok) prev = h
+  }
+
+  if (prev !== shellHwnd) {
+    SetWindowPos(shellHwnd, prev, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+  }
+
+  let tuckPrev = shellHwnd
+  for (const tp of tuckedPortals) {
+    if (!isWindowValid(tp.hwnd) || tp.hwnd === shellHwnd) continue
+    const ok = tp.phys
+      ? tuckWindowBehindShell(tp.hwnd, tuckPrev, tp.phys)
+      : keepWindowBehindShell(tp.hwnd, tuckPrev)
+    if (ok) tuckPrev = tp.hwnd
+  }
 }
 
 export function minimizeWindow(hwnd: number): boolean {

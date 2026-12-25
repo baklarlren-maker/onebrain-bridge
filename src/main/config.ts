@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { readJsonSafe, writeJsonAtomic } from './persistence'
-import type { CompanionStyle, DeckId, LayoutMode, NativeSlotId, PresetId, StageLayoutPref } from '../shared/types'
+import type { CompanionStyle, DeckId, LayoutMode, NativeSlotId, PresetId, StageLayoutPref, UtilSlotId } from '../shared/types'
 
 export interface AppEntry {
   label: string
@@ -69,6 +69,9 @@ export interface PersistedLayoutPrefs {
   preset?: PresetId
   modeOverride?: 'auto' | LayoutMode
   stageViewMode?: StageLayoutPref
+  utilViewMode?: StageLayoutPref
+  activeUtilSlot?: UtilSlotId
+  sidebarCollapsed?: boolean
   theme?: UiConfig['theme']
   fxTier?: UiConfig['fxTier']
   companionStyle?: CompanionStyle

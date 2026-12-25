@@ -12,7 +12,8 @@ import type {
   ShellState,
   SlotId,
   StageLayoutPref,
-  ThemeId
+  ThemeId,
+  UtilSlotId
 } from '../shared/types'
 import type { EmbeddedWebSlot } from './webviews'
 
@@ -21,6 +22,16 @@ export interface BridgeIpcController {
   setDeck: (deck: DeckId) => void
   setStageSlot: (deck: DeckId, slot: SlotId) => void
   setStageViewMode: (mode: StageLayoutPref) => void
+  setUtilSlot: (slot: UtilSlotId) => void
+  setUtilViewMode: (mode: StageLayoutPref) => void
+  setSidebarCollapsed: (collapsed: boolean) => void
+  popoutPortal: (slot: NativeSlotId | null) => void
+  assembleBridge: (opts?: { launchMissing?: boolean }) => Promise<{
+    ok: boolean
+    summonedCount: number
+    names: string[]
+    missingCount: number
+  }>
   setPreset: (preset: PresetId) => void
   setModeOverride: (mode: 'auto' | LayoutMode) => void
   toggleFocus: (slot: SlotId | null) => void
@@ -72,6 +83,11 @@ export function registerBridgeIpc(ctrl: BridgeIpcController): void {
   ipcMain.handle('bridge:set-deck', (_e, next: DeckId) => ctrl.setDeck(next))
   ipcMain.handle('bridge:set-stage-slot', (_e, d: DeckId, slot: SlotId) => ctrl.setStageSlot(d, slot))
   ipcMain.handle('bridge:set-stage-view-mode', (_e, next: StageLayoutPref) => ctrl.setStageViewMode(next))
+  ipcMain.handle('bridge:set-util-slot', (_e, slot: UtilSlotId) => ctrl.setUtilSlot(slot))
+  ipcMain.handle('bridge:set-util-view-mode', (_e, next: StageLayoutPref) => ctrl.setUtilViewMode(next))
+  ipcMain.handle('bridge:set-sidebar-collapsed', (_e, collapsed: boolean) => ctrl.setSidebarCollapsed(collapsed))
+  ipcMain.handle('bridge:popout-portal', (_e, slot: NativeSlotId | null) => ctrl.popoutPortal(slot))
+  ipcMain.handle('bridge:assemble-bridge', (_e, opts?: { launchMissing?: boolean }) => ctrl.assembleBridge(opts))
   ipcMain.handle('bridge:set-preset', (_e, next: PresetId) => ctrl.setPreset(next))
   ipcMain.handle('bridge:set-mode-override', (_e, next: 'auto' | LayoutMode) => ctrl.setModeOverride(next))
   ipcMain.handle('bridge:toggle-focus', (_e, slot: SlotId | null) => ctrl.toggleFocus(slot))

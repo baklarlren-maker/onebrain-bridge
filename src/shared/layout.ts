@@ -1,9 +1,30 @@
-// 星桥 · 布局引擎（纯函数，DIP 坐标，原点 = 外壳内容区左上角）
-import type { DeckId, LayoutInput, LayoutMode, LayoutResult, PresetId, Rect, SlotId } from './types'
+// 星桥 · 约束感知响应式布局引擎（纯函数，DIP 坐标，原点 = 外壳内容区左上角）
+import {
+  AI_STAGE_SLOTS,
+  UTIL_SLOTS,
+  type DeckId,
+  type LayoutInput,
+  type LayoutMode,
+  type LayoutResult,
+  type NativeSlotId,
+  type PresetId,
+  type Rect,
+  type SlotId
+} from './types'
 
-export const GAP = 8
+export const GAP = 6
 export const TICKER_H = 34
 export const STATUS_H = 40
+
+/** 实测 Windows 原生应用最小宽高底线（DIP），用于约束感知响应式平铺与 DWM 实时缩放判定 */
+export const NATIVE_MIN_DIP: Partial<Record<NativeSlotId, { w: number; h: number }>> = {
+  command: { w: 512, h: 407 },
+  doubao: { w: 613, h: 467 },
+  gemini: { w: 387, h: 491 },
+  obsidian: { w: 212, h: 157 },
+  githubDesktop: { w: 972, h: 666 },
+  feishuMinutes: { w: 513, h: 407 }
+}
 
 const r = (x: number, y: number, w: number, h: number): Rect => ({
   x: Math.round(x),
@@ -19,7 +40,7 @@ export function splitCols(area: Rect, fractions: number[], gap = GAP): Rect[] {
   const out: Rect[] = []
   let x = area.x
   fractions.forEach((f, i) => {
-    const w = i === fractions.length - 1 ? area.x + area.w - x : (usable * f) / total
+    const w = i === fractions.length - 1 ? area.x + area.w - x : Math.round((usable * f) / total)
     out.push(r(x, area.y, w, area.h))
     x += w + gap
   })
@@ -33,7 +54,7 @@ export function splitRows(area: Rect, fractions: number[], gap = GAP): Rect[] {
   const out: Rect[] = []
   let y = area.y
   fractions.forEach((f, i) => {
-    const h = i === fractions.length - 1 ? area.y + area.h - y : (usable * f) / total
+    const h = i === fractions.length - 1 ? area.y + area.h - y : Math.round((usable * f) / total)
     out.push(r(area.x, y, area.w, h))
     y += h + gap
   })
@@ -42,11 +63,14 @@ export function splitRows(area: Rect, fractions: number[], gap = GAP): Rect[] {
 
 /** 甲板内容（手提「舰桥 + 甲板」模式） */
 export const DECK_SLOTS: Record<DeckId, SlotId[]> = {
-  1: ['doubao', 'gemini', 'antigravity2'],
+  1: ['doubao', 'gemini', 'obsidian', 'githubDesktop', 'feishuMinutes'],
   2: ['feishuWiki', 'obsidian', 'githubDesktop', 'githubHome'],
   3: ['xList', 'trending', 'radar'],
   4: ['feishuMinutes']
 }
+
+/** 双屏主屏默认格位 */
+const DUAL_PRIMARY_SLOTS: SlotId[] = ['doubao', 'gemini', 'antigravity2']
 
 /** 预设覆盖舞台内容（default = 按甲板 / 全景铺开） */
 export const PRESET_SLOTS: Record<Exclude<PresetId, 'default'>, SlotId[]> = {
@@ -64,9 +88,8 @@ function layoutStageSlots(stage: Rect, ids: SlotId[]): Partial<Record<SlotId, Re
     ;[a, b, c, d].forEach((rect, i) => (out[ids[i]] = rect))
     return out
   }
-  // 小屏舞台（宽 < 960 DIP）排 3 格时改为「上 2 + 下 1」，避免 3 条竖栏过窄超出原生应用最小宽度
   if (ids.length === 3 && stage.w < 960) {
-    const [top, bottom] = splitRows(stage, [0.56, 0.44])
+    const [top, bottom] = splitRows(stage, [0.58, 0.42])
     const [a, b] = splitCols(top, [1, 1])
     out[ids[0]] = a
     out[ids[1]] = b
@@ -105,10 +128,13 @@ export function computeLayout(input: LayoutInput): LayoutResult {
     preset,
     focus,
     stageViewMode = 'tabs',
-    activeStageSlot
+    activeStageSlot,
+    utilViewMode = 'tabs',
+    activeUtilSlot = 'obsidian',
+    sidebarCollapsed = false
   } = input
   const regions: LayoutResult['regions'] = {}
-  let slots: Partial<Record<SlotId, Rect>> = {}
+  const slots: Partial<Record<SlotId, Rect>> = {}
 
   const hasTicker = role !== 'secondary'
   const hasStatus = role !== 'secondary'
@@ -123,50 +149,128 @@ export function computeLayout(input: LayoutInput): LayoutResult {
     const sideW = Math.min(360, Math.max(240, W * 0.14))
     const [stage, side] = splitCols(body, [body.w - sideW - GAP, sideW])
     Object.assign(regions, sidebarRegions(side))
-    // 副屏始终铺开知识/代码/妙记/情报；预设只作用于主屏舞台，被主屏占用的格位在副屏让出
-    const onPrimary = new Set<SlotId>(preset === 'default' ? DECK_SLOTS[1] : PRESET_SLOTS[preset])
+    const onPrimary = new Set<SlotId>(preset === 'default' ? DUAL_PRIMARY_SLOTS : PRESET_SLOTS[preset])
     const [r1, r2, r3] = splitRows(stage, [0.45, 0.35, 0.2])
     const [wiki, obs, ghd] = splitCols(r1, [1, 1, 1])
     const [minutes, ghHome] = splitCols(r2, [0.55, 0.45])
     const [x, trend, radar] = splitCols(r3, [1, 1, 1.4])
     const all: Partial<Record<SlotId, Rect>> = {
-      feishuWiki: wiki, obsidian: obs, githubDesktop: ghd, feishuMinutes: minutes,
-      githubHome: ghHome, xList: x, trending: trend, radar
+      feishuWiki: wiki,
+      obsidian: obs,
+      githubDesktop: ghd,
+      feishuMinutes: minutes,
+      githubHome: ghHome,
+      xList: x,
+      trending: trend,
+      radar
     }
-    for (const [id, rect] of Object.entries(all) as [SlotId, Rect][]) if (!onPrimary.has(id)) slots[id] = rect
+    for (const [id, rect] of Object.entries(all) as [SlotId, Rect][]) {
+      if (!onPrimary.has(id)) slots[id] = rect
+    }
     return applyFocus({ slots, regions }, focus, stage)
   }
 
-  // ---------- 主屏：左侧总控 ----------
-  const commandFrac = mode === 'panorama' ? 0.26 : mode === 'dual' ? 0.4 : 0.34
-  const sideW =
-    mode === 'dual'
-      ? 0
-      : mode === 'panorama'
-        ? Math.min(360, Math.max(260, W * 0.12))
-        : Math.min(240, Math.max(206, W * 0.145))
-  const commandW = body.w * commandFrac
-  const command = r(body.x, body.y, commandW, body.h)
-  const stageX = body.x + commandW + GAP
-  const stageW = body.x + body.w - stageX - (sideW ? sideW + GAP : 0)
-  const stage = r(stageX, body.y, stageW, body.h)
-  if (sideW) Object.assign(regions, sidebarRegions(r(stage.x + stage.w + GAP, body.y, sideW, body.h)))
+  // ---------- 主屏：约束感知宽度分配（右侧栏支持自动/手动收折成磁吸边轨） ----------
+  const isDeck1 = mode === 'deck' && preset === 'default' && deck === 1
+  // 小屏(宽 < 1760) 在甲板①切到「豆包+Gemini 并排」时，自动将右侧栏收折为 14px 磁吸边轨，
+  // 从而腾出 512(反重力) + 613(豆包) + 387(Gemini) = 1512 DIP ≤ 1536 DIP 的零重叠完美并排空间！
+  const autoFoldRail = isDeck1 && stageViewMode === 'split' && W < 1760
+  const collapsed = mode !== 'dual' && (sidebarCollapsed || autoFoldRail)
+
+  let command: Rect
+  let stage: Rect
+
+  if (collapsed && W <= 1600) {
+    // 精密贴边微间距：保证 1536px 笔记本下 反重力(512) + 豆包(613) + Gemini(387) + 边轨(14) 零溢出共存
+    const padL = 1
+    const colGap = 3
+    const railW = 14
+    const availForApps = W - padL - colGap - 2 - railW
+    const cmdW = Math.max(512, Math.min(Math.round(availForApps * 0.34), availForApps - 1003))
+    command = r(padL, body.y, Math.max(240, cmdW), body.h)
+    const stageX = command.x + command.w + colGap
+    const stageW = Math.max(200, W - stageX - 2 - railW)
+    stage = r(stageX, body.y, stageW, body.h)
+    regions.sidebarRail = r(W - railW, body.y, railW, body.h)
+  } else {
+    const commandFrac = mode === 'panorama' ? 0.26 : mode === 'dual' ? 0.4 : 0.34
+    const sideW =
+      mode === 'dual'
+        ? 0
+        : collapsed
+          ? 18
+          : mode === 'panorama'
+            ? Math.min(360, Math.max(260, W * 0.12))
+            : Math.min(238, Math.max(204, W * 0.145))
+    const rawCmdW = Math.round(body.w * commandFrac)
+    const commandW = W >= 1200 ? Math.max(512, rawCmdW) : rawCmdW
+    command = r(body.x, body.y, commandW, body.h)
+    const stageX = body.x + commandW + GAP
+    const stageW = Math.max(180, body.x + body.w - stageX - (sideW ? sideW + GAP : 0))
+    stage = r(stageX, body.y, stageW, body.h)
+    if (sideW) {
+      const sideRect = r(stage.x + stage.w + GAP, body.y, sideW, body.h)
+      if (collapsed) regions.sidebarRail = sideRect
+      else Object.assign(regions, sidebarRegions(sideRect))
+    }
+  }
   slots.command = command
+
+  // ---------- 主舞台编排 ----------
+  if (isDeck1) {
+    // 甲板①专属双区架构：
+    // 上区 = AI 引擎舱（豆包 / Gemini，保底高度 ≥ 520 DIP 满足 Gemini 491 + 标题栏 26 零纵向溢出）
+    // 下区 = 三合一自适应工具舱（Obsidian · GitHub Desktop · 会议转写，支持单窗与三并排自适应）
+    const minTopH = Math.min(Math.max(240, stage.h - 210), 520)
+    const topH = Math.max(minTopH, Math.round(stage.h * 0.63))
+    const aiArea = r(stage.x, stage.y, stage.w, topH)
+    const utilY = stage.y + topH + GAP
+    const utilArea = r(stage.x, utilY, stage.w, Math.max(120, stage.y + stage.h - utilY))
+
+    if (stageViewMode === 'split') {
+      const innerGap = stage.w <= 1020 ? 3 : GAP
+      const usable = aiArea.w - innerGap
+      // 按实测 OS 最小宽 613 : 387 约束感知分配，避免 50/50 把豆包硬塞进 380px 导致越界遮挡
+      const doubaoW =
+        usable >= 1000
+          ? Math.max(613, Math.min(usable - 387, Math.round(usable * 0.613)))
+          : Math.round(usable * 0.613)
+      const geminiW = usable - doubaoW
+      slots.doubao = r(aiArea.x, aiArea.y, doubaoW, aiArea.h)
+      slots.gemini = r(aiArea.x + doubaoW + innerGap, aiArea.y, geminiW, aiArea.h)
+    } else {
+      const pickedAi =
+        activeStageSlot?.[1] && AI_STAGE_SLOTS.includes(activeStageSlot[1] as NativeSlotId)
+          ? activeStageSlot[1]!
+          : 'doubao'
+      slots[pickedAi] = aiArea
+    }
+
+    if (utilViewMode === 'split') {
+      const cols = splitCols(utilArea, [1, 1, 1], GAP)
+      UTIL_SLOTS.forEach((uid, i) => {
+        slots[uid] = cols[i]
+      })
+    } else {
+      const pickedUtil = UTIL_SLOTS.includes(activeUtilSlot) ? activeUtilSlot : 'obsidian'
+      slots[pickedUtil] = utilArea
+    }
+
+    return applyFocus({ slots, regions }, focus, stage, command)
+  }
 
   let stageIds: SlotId[] | null = null
   if (preset !== 'default') stageIds = PRESET_SLOTS[preset]
   else if (mode === 'deck') stageIds = DECK_SLOTS[deck]
-  else if (mode === 'dual') stageIds = DECK_SLOTS[1]
+  else if (mode === 'dual') stageIds = DUAL_PRIMARY_SLOTS
 
   if (stageIds) {
-    // 小屏舞台（宽 < 1050 DIP，如 1536×960 手提）的甲板 ①/② 包含原生重型应用（豆包最小宽 613px）：
-    // tabs 模式下主舞台给当前选中的应用完整 770px×822px 大窗（零溢出、零重叠），顶部一键切标签！
     const useSingleTabStage =
       mode === 'deck' &&
       preset === 'default' &&
       stageViewMode === 'tabs' &&
       stage.w < 1050 &&
-      (deck === 1 || deck === 2)
+      deck === 2
     if (useSingleTabStage) {
       const picked =
         activeStageSlot?.[deck] && stageIds.includes(activeStageSlot[deck]!)
@@ -177,15 +281,23 @@ export function computeLayout(input: LayoutInput): LayoutResult {
       Object.assign(slots, layoutStageSlots(stage, stageIds))
     }
   } else {
-    // 全景平铺：所有模块一屏可见
+    // 全景平铺：台式大屏全部 12 格一屏可见
     const [r1, r2, r3] = splitRows(stage, [0.4, 0.35, 0.25])
-    const [doubao, gemini, ag2, wiki, ghHome] = splitCols(r1, [1, 1, 1, 1, 1])
-    const [minutes, obs, ghd] = splitCols(r2, [0.4, 0.3, 0.3])
+    const [doubao, gemini, ag2, wiki, ghHome] = splitCols(r1, [1.25, 1, 0.9, 1, 0.9])
+    const [minutes, obs, ghd] = splitCols(r2, [0.34, 0.31, 0.35])
     const [x, trend, radar] = splitCols(r3, [0.25, 0.25, 0.5])
     Object.assign(slots, {
-      doubao, gemini, antigravity2: ag2, feishuWiki: wiki, githubHome: ghHome,
-      feishuMinutes: minutes, obsidian: obs, githubDesktop: ghd,
-      xList: x, trending: trend, radar
+      doubao,
+      gemini,
+      antigravity2: ag2,
+      feishuWiki: wiki,
+      githubHome: ghHome,
+      feishuMinutes: minutes,
+      obsidian: obs,
+      githubDesktop: ghd,
+      xList: x,
+      trending: trend,
+      radar
     })
   }
 

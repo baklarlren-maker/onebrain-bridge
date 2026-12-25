@@ -1,12 +1,15 @@
 import React, { useState } from 'react'
 import { DECK_SLOTS } from '@shared/layout'
 import {
+  AI_STAGE_SLOTS,
   NATIVE_SLOTS,
   SLOT_LABELS,
+  UTIL_SLOTS,
   type IntelItem,
   type NativeSlotId,
   type Rect,
-  type SlotId
+  type SlotId,
+  type UtilSlotId
 } from '@shared/types'
 import { useBridgeStore } from '../store/useBridgeStore'
 import { TiltCard } from './TiltCard'
@@ -22,6 +25,12 @@ const SOURCE_LABELS: Record<IntelItem['source'], string> = {
   'local-insight': '写作灵感卡'
 }
 
+const UTIL_SHORT_LABELS: Record<UtilSlotId, string> = {
+  obsidian: 'Obsidian',
+  githubDesktop: 'GitHub Desktop',
+  feishuMinutes: '会议转写'
+}
+
 export const SlotGrid: React.FC = React.memo(() => {
   const layout = useBridgeStore((s) => s.state?.layout)
   const dockMap = useBridgeStore((s) => s.state?.dock)
@@ -31,6 +40,7 @@ export const SlotGrid: React.FC = React.memo(() => {
   const preset = useBridgeStore((s) => s.state?.preset ?? 'default')
   const focus = useBridgeStore((s) => s.state?.focus ?? null)
   const stageViewMode = useBridgeStore((s) => s.state?.stageViewMode ?? 'tabs')
+  const utilViewMode = useBridgeStore((s) => s.state?.utilViewMode ?? 'tabs')
   const magnet = useBridgeStore((s) => s.state?.magnet)
   const theme = useBridgeStore((s) => s.state?.theme ?? 'deep-space')
   const fxTier = useBridgeStore((s) => s.state?.effectiveFxTier ?? 'mid')
@@ -133,6 +143,8 @@ export const SlotGrid: React.FC = React.memo(() => {
         const isNative = NATIVE_SET.has(slotId)
         const dock = isNative ? dockMap[slotId as NativeSlotId] : undefined
         const isFocused = focus === slotId
+        const isPortal = dock?.status === 'portal'
+        const isPopout = dock?.status === 'popout'
         const isMagnetHot = magnet?.targetSlot === slotId && magnet.kind !== null
         const isSwapHot = isMagnetHot && magnet?.kind === 'swap'
         const isEmbeddedWeb = slotId === 'feishuWiki' || slotId === 'githubHome' || slotId === 'xList'
@@ -141,19 +153,22 @@ export const SlotGrid: React.FC = React.memo(() => {
           webUrl && /^https?:\/\//i.test(webUrl) && !webUrl.includes('<your-tenant>')
         )
 
-        const showDeckSwitcher =
+        const isDeck1 = mode === 'deck' && preset === 'default' && focus === null && deck === 1
+        const isDeck1Ai = isDeck1 && AI_STAGE_SLOTS.includes(slotId as NativeSlotId)
+        const isDeck1Util = isDeck1 && UTIL_SLOTS.includes(slotId as UtilSlotId)
+        const isDeck2Switch =
           mode === 'deck' &&
           preset === 'default' &&
           focus === null &&
+          deck === 2 &&
           slotId !== 'command' &&
-          (deck === 1 || deck === 2) &&
-          DECK_SLOTS[deck].includes(slotId)
+          DECK_SLOTS[2].includes(slotId)
 
         const ledClass = !isNative
           ? hasValidWeb || slotId === 'trending' || slotId === 'radar'
             ? 'ok'
             : 'info'
-          : dock?.status === 'docked'
+          : dock?.status === 'docked' || dock?.status === 'portal' || dock?.status === 'popout'
             ? 'ok'
             : dock?.status === 'overflow' || dock?.status === 'free' || dock?.status === 'maximized'
               ? 'warn'
@@ -162,7 +177,8 @@ export const SlotGrid: React.FC = React.memo(() => {
         const boxClasses = [
           'hud-box',
           dock?.status === 'docked' ? 'slot-docked' : '',
-          isFocused ? 'slot-focused' : '',
+          isPortal ? 'slot-portal' : '',
+          isFocused || isPopout ? 'slot-focused' : '',
           isMagnetHot ? 'magnet-hot' : '',
           isSwapHot ? 'magnet-swap' : isMagnetHot ? 'magnet-return' : ''
         ]
@@ -175,7 +191,6 @@ export const SlotGrid: React.FC = React.memo(() => {
             className={boxClasses}
             style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h }}
           >
-            {/* 全息蓝图主题专属：右下角实时坐标标尺 */}
             {theme === 'holo-blueprint' && (
               <span className="cad-dim-badge" aria-hidden="true">
                 {Math.round(rect.w)}×{Math.round(rect.h)} DIP · ({Math.round(rect.x)},{Math.round(rect.y)})
@@ -184,18 +199,49 @@ export const SlotGrid: React.FC = React.memo(() => {
 
             <div
               className="slot-header"
-              onDoubleClick={() => void window.starbridge.toggleFocus(slotId)}
-              title="双击放大聚焦 / Ctrl+Alt+Z 随时缩回星桥"
+              onDoubleClick={() => {
+                if (isPortal) void window.starbridge.popoutPortal(slotId as NativeSlotId)
+                else void window.starbridge.toggleFocus(slotId)
+              }}
+              title={
+                isPortal
+                  ? 'DWM 硬件实时视口：单击画面或点「展开交互」弹出真窗口，Ctrl+Alt+Z 缩回'
+                  : '双击放大聚焦 / Ctrl+Alt+Z 随时缩回星桥'
+              }
             >
               <div className="slot-title-group">
                 <span className={`led ${ledClass}`} />
-                {showDeckSwitcher && stageViewMode === 'tabs' ? (
+                {isDeck1Ai && stageViewMode === 'tabs' ? (
                   <div className="stage-switcher">
-                    {DECK_SLOTS[deck].map((sid) => (
+                    {AI_STAGE_SLOTS.map((sid) => (
                       <button
                         key={sid}
                         className={`stage-pill-tab ${sid === slotId ? 'active' : ''}`}
-                        onClick={() => void window.starbridge.setStageSlot(deck, sid)}
+                        onClick={() => void window.starbridge.setStageSlot(1, sid)}
+                      >
+                        {SLOT_LABELS[sid]}
+                      </button>
+                    ))}
+                  </div>
+                ) : isDeck1Util && utilViewMode === 'tabs' ? (
+                  <div className="stage-switcher">
+                    {UTIL_SLOTS.map((uid) => (
+                      <button
+                        key={uid}
+                        className={`stage-pill-tab ${uid === slotId ? 'active' : ''}`}
+                        onClick={() => void window.starbridge.setUtilSlot(uid)}
+                      >
+                        {UTIL_SHORT_LABELS[uid]}
+                      </button>
+                    ))}
+                  </div>
+                ) : isDeck2Switch && stageViewMode === 'tabs' ? (
+                  <div className="stage-switcher">
+                    {DECK_SLOTS[2].map((sid) => (
+                      <button
+                        key={sid}
+                        className={`stage-pill-tab ${sid === slotId ? 'active' : ''}`}
+                        onClick={() => void window.starbridge.setStageSlot(2, sid)}
                       >
                         {SLOT_LABELS[sid]}
                       </button>
@@ -203,17 +249,32 @@ export const SlotGrid: React.FC = React.memo(() => {
                   </div>
                 ) : (
                   <>
-                    <span className="slot-name">{SLOT_LABELS[slotId]}</span>
-                    {dock?.title && <span className="slot-sub">· {dock.title}</span>}
+                    <span className="slot-name">
+                      {isDeck1Util
+                        ? rect.w < 290 && slotId === 'githubDesktop'
+                          ? 'GitHub'
+                          : UTIL_SHORT_LABELS[slotId as UtilSlotId]
+                        : SLOT_LABELS[slotId]}
+                    </span>
+                    {isPortal && (
+                      <span className="portal-live-tag">{rect.w < 290 ? 'LIVE' : 'LIVE 缩放'}</span>
+                    )}
+                    {!isPortal && !(isDeck1Util && utilViewMode === 'split') && dock?.title && (
+                      <span className="slot-sub">· {dock.title}</span>
+                    )}
                   </>
                 )}
               </div>
 
               <div className="slot-actions">
-                {showDeckSwitcher && (
+                {isDeck1Ai && (
                   <button
-                    className="mini-btn"
-                    title={stageViewMode === 'tabs' ? '切换为并排平铺' : '切换为小屏单窗大格（推荐）'}
+                    className={`mini-btn ${stageViewMode === 'split' ? 'accent' : ''}`}
+                    title={
+                      stageViewMode === 'tabs'
+                        ? '豆包 + Gemini 零溢出自适应并排（小屏自动收折右侧边轨）'
+                        : '切回全宽单窗大格并展开右侧栏'
+                    }
                     onClick={() =>
                       void window.starbridge.setStageViewMode(stageViewMode === 'tabs' ? 'split' : 'tabs')
                     }
@@ -221,13 +282,29 @@ export const SlotGrid: React.FC = React.memo(() => {
                     {stageViewMode === 'tabs' ? '并排' : '大格'}
                   </button>
                 )}
-                {slotId !== 'command' && (
+                {isDeck1Util && (
+                  <button
+                    className={`mini-btn ${utilViewMode === 'split' ? 'accent' : ''}`}
+                    title={
+                      utilViewMode === 'tabs'
+                        ? '同屏三并排显示 Obsidian + GitHub Desktop + 会议转写（自适应零溢出）'
+                        : '切回单窗共用切换模式'
+                    }
+                    onClick={() =>
+                      void window.starbridge.setUtilViewMode(utilViewMode === 'tabs' ? 'split' : 'tabs')
+                    }
+                  >
+                    {utilViewMode === 'tabs' ? '三并排' : '单窗'}
+                  </button>
+                )}
+                {isDeck2Switch && (
                   <button
                     className="mini-btn"
-                    title="放到右侧迷你切换框（传送门互换）"
-                    onClick={() => void window.starbridge.swapMiniSlot(slotId)}
+                    onClick={() =>
+                      void window.starbridge.setStageViewMode(stageViewMode === 'tabs' ? 'split' : 'tabs')
+                    }
                   >
-                    ⇄
+                    {stageViewMode === 'tabs' ? '并排' : '大格'}
                   </button>
                 )}
                 {slotId === 'obsidian' && obsidianVaults.length > 0 && (
@@ -243,7 +320,7 @@ export const SlotGrid: React.FC = React.memo(() => {
                       }
                     }}
                   >
-                    <option value="">切换库 ▾</option>
+                    <option value="">切库 ▾</option>
                     {obsidianVaults.map((v) => (
                       <option key={v.path} value={v.name}>
                         {v.name}
@@ -281,6 +358,23 @@ export const SlotGrid: React.FC = React.memo(() => {
                     启动
                   </button>
                 )}
+                {isNative && isPortal && (
+                  <button
+                    className="mini-btn accent"
+                    title="弹出 1:1 真实原生窗口交互（按 Esc 或 Ctrl+Alt+Z 毫秒缩回自适应视口）"
+                    onClick={() => void window.starbridge.popoutPortal(slotId as NativeSlotId)}
+                  >
+                    交互
+                  </button>
+                )}
+                {isNative && isPopout && (
+                  <button
+                    className="mini-btn accent"
+                    onClick={() => void window.starbridge.popoutPortal(null)}
+                  >
+                    缩回
+                  </button>
+                )}
                 {isNative && (dock?.status === 'free' || dock?.status === 'maximized') && (
                   <button
                     className="mini-btn accent"
@@ -290,18 +384,15 @@ export const SlotGrid: React.FC = React.memo(() => {
                     🧲 吸回
                   </button>
                 )}
-                {isNative &&
-                  dock &&
-                  dock.status !== 'missing' &&
-                  dock.status !== 'free' &&
-                  dock.status !== 'maximized' && (
-                    <>
-                      <button
-                        className="mini-btn"
-                        onClick={() => void window.starbridge.focusSlot(slotId as NativeSlotId)}
-                      >
-                        聚焦
-                      </button>
+                {isNative && dock && (dock.status === 'docked' || dock.status === 'overflow') && (
+                  <>
+                    <button
+                      className="mini-btn"
+                      onClick={() => void window.starbridge.focusSlot(slotId as NativeSlotId)}
+                    >
+                      聚焦
+                    </button>
+                    {!(isDeck1Util && utilViewMode === 'split') && (
                       <button
                         className="mini-btn"
                         title="自由脱壳（移出星桥独立使用，拖近任意格位自动磁吸或互换）"
@@ -309,12 +400,16 @@ export const SlotGrid: React.FC = React.memo(() => {
                       >
                         脱壳
                       </button>
-                    </>
-                  )}
+                    )}
+                  </>
+                )}
                 <button
                   className="mini-btn"
                   title={isFocused ? '还原网格 (Ctrl+Alt+Z)' : '放大聚焦格位'}
-                  onClick={() => void window.starbridge.toggleFocus(slotId)}
+                  onClick={() => {
+                    if (isPortal) void window.starbridge.popoutPortal(slotId as NativeSlotId)
+                    else void window.starbridge.toggleFocus(slotId)
+                  }}
                 >
                   {isFocused ? '还原' : '⤢'}
                 </button>
@@ -357,6 +452,18 @@ export const SlotGrid: React.FC = React.memo(() => {
                 <div style={{ color: 'var(--accent)' }}>网页视图已挂载（持久会话）</div>
                 <div style={{ fontSize: 10 }}>{webUrl}</div>
               </div>
+            ) : isPortal ? (
+              /* DWM 硬件 60fps 实时等比缩放视口：上方纯净呈像，底部 22px 航天提示条，单击任意处弹起 1:1 实窗交互 */
+              <div
+                className="slot-body portal-stage"
+                onClick={() => void window.starbridge.popoutPortal(slotId as NativeSlotId)}
+                title="点击此处弹出 1:1 原生实窗进行交互，按 Esc 或 Ctrl+Alt+Z 缩回视口"
+              >
+                <div className="portal-footer-strip">
+                  <span>🎯 点击画面展开实窗交互</span>
+                  {dock?.minSize && <span className="mono">≥{dock.minSize.w}×{dock.minSize.h}</span>}
+                </div>
+              </div>
             ) : (
               <div className="slot-body docked-bg">
                 {isMagnetHot ? (
@@ -369,6 +476,17 @@ export const SlotGrid: React.FC = React.memo(() => {
                         : '🧲 松手自动磁吸归位'}
                     </div>
                   </div>
+                ) : isPopout ? (
+                  <>
+                    <div style={{ color: 'var(--accent)', fontWeight: 600 }}>实窗交互展开中</div>
+                    <div style={{ fontSize: 11, maxWidth: 280 }}>{dock?.detail}</div>
+                    <button
+                      className="hud-btn primary"
+                      onClick={() => void window.starbridge.popoutPortal(null)}
+                    >
+                      🧲 缩回自适应视口 (Ctrl+Alt+Z)
+                    </button>
+                  </>
                 ) : dock?.status === 'free' || dock?.status === 'maximized' ? (
                   <>
                     <div style={{ color: 'var(--warn)', fontWeight: 600 }}>

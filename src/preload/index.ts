@@ -12,7 +12,8 @@ import type {
   ShellState,
   SlotId,
   StageLayoutPref,
-  ThemeId
+  ThemeId,
+  UtilSlotId
 } from '../shared/types'
 import type { EmbeddedWebSlot } from '../main/webviews'
 
@@ -23,6 +24,16 @@ export interface BridgeApi {
   setDeck: (deck: DeckId) => Promise<void>
   setStageSlot: (deck: DeckId, slot: SlotId) => Promise<void>
   setStageViewMode: (mode: StageLayoutPref) => Promise<void>
+  setUtilSlot: (slot: UtilSlotId) => Promise<void>
+  setUtilViewMode: (mode: StageLayoutPref) => Promise<void>
+  setSidebarCollapsed: (collapsed: boolean) => Promise<void>
+  popoutPortal: (slot: NativeSlotId | null) => Promise<void>
+  assembleBridge: (opts?: { launchMissing?: boolean }) => Promise<{
+    ok: boolean
+    summonedCount: number
+    names: string[]
+    missingCount: number
+  }>
   setPreset: (preset: PresetId) => Promise<void>
   setModeOverride: (mode: 'auto' | LayoutMode) => Promise<void>
   toggleFocus: (slot: SlotId | null) => Promise<void>
@@ -85,6 +96,11 @@ const api: BridgeApi = {
   setDeck: (deck) => ipcRenderer.invoke('bridge:set-deck', deck),
   setStageSlot: (deck, slot) => ipcRenderer.invoke('bridge:set-stage-slot', deck, slot),
   setStageViewMode: (mode) => ipcRenderer.invoke('bridge:set-stage-view-mode', mode),
+  setUtilSlot: (slot) => ipcRenderer.invoke('bridge:set-util-slot', slot),
+  setUtilViewMode: (mode) => ipcRenderer.invoke('bridge:set-util-view-mode', mode),
+  setSidebarCollapsed: (collapsed) => ipcRenderer.invoke('bridge:set-sidebar-collapsed', collapsed),
+  popoutPortal: (slot) => ipcRenderer.invoke('bridge:popout-portal', slot),
+  assembleBridge: (opts) => ipcRenderer.invoke('bridge:assemble-bridge', opts),
   setPreset: (preset) => ipcRenderer.invoke('bridge:set-preset', preset),
   setModeOverride: (mode) => ipcRenderer.invoke('bridge:set-mode-override', mode),
   toggleFocus: (slot) => ipcRenderer.invoke('bridge:toggle-focus', slot),

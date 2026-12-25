@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { fitAspectContain } from '../src/main/dock/dwm-portal'
 import { computeLayout, pickMode } from '../src/shared/layout'
 import type { Rect } from '../src/shared/types'
 
@@ -122,7 +123,7 @@ describe('computeLayout（网格计算与零重叠校验）', () => {
     expect(pKeys.length + sKeys.length).toBe(12)
   })
 
-  it('双击放大聚焦与预设模式生效，小屏默认单窗大格容纳豆包 613px 最小宽', () => {
+  it('双击放大聚焦与预设模式生效；小屏甲板①单窗大格与豆包+Gemini零溢出并排+下方三合一工具舱均通过约束验证', () => {
     const tabbed = computeLayout({
       width: 1536,
       height: 912,
@@ -132,10 +133,49 @@ describe('computeLayout（网格计算与零重叠校验）', () => {
       preset: 'default',
       focus: null,
       stageViewMode: 'tabs',
-      activeStageSlot: { 1: 'doubao' }
+      activeStageSlot: { 1: 'doubao' },
+      utilViewMode: 'tabs',
+      activeUtilSlot: 'obsidian'
     })
-    expect(Object.keys(tabbed.slots).sort()).toEqual(['command', 'doubao'])
+    expect(Object.keys(tabbed.slots).sort()).toEqual(['command', 'doubao', 'obsidian'])
     expect(tabbed.slots.doubao!.w).toBeGreaterThanOrEqual(720)
+    expect(tabbed.slots.doubao!.h).toBeGreaterThanOrEqual(518)
+
+    // 1536x912 切豆包+Gemini并排 + 下方三并排：自动收折右侧边轨，三窗零溢出且无任何重叠！
+    const splitAll = computeLayout({
+      width: 1536,
+      height: 912,
+      mode: 'deck',
+      role: 'single',
+      deck: 1,
+      preset: 'default',
+      focus: null,
+      stageViewMode: 'split',
+      utilViewMode: 'split'
+    })
+    expect(splitAll.regions.sidebarRail).toBeDefined()
+    expect(splitAll.slots.command!.w).toBeGreaterThanOrEqual(512)
+    expect(splitAll.slots.doubao!.w).toBeGreaterThanOrEqual(613)
+    expect(splitAll.slots.gemini!.w).toBeGreaterThanOrEqual(387)
+    expect(splitAll.slots.doubao!.h).toBeGreaterThanOrEqual(518)
+    expect(splitAll.slots.gemini!.h).toBeGreaterThanOrEqual(518)
+    expect(splitAll.slots.obsidian).toBeDefined()
+    expect(splitAll.slots.githubDesktop).toBeDefined()
+    expect(splitAll.slots.feishuMinutes).toBeDefined()
+    assertNonOverlappingWithin(
+      [...Object.values(splitAll.slots), ...Object.values(splitAll.regions)].filter((x): x is Rect => Boolean(x)),
+      1536,
+      912
+    )
+
+    // DWM 等比缩放视口数学校验：972x666 原生窗放入 660x540 物理盒保持纵横比零变形
+    const fitted = fitAspectContain(972, 666, { x: 100, y: 200, w: 660, h: 540 })
+    expect(fitted.left).toBeGreaterThanOrEqual(100)
+    expect(fitted.right).toBeLessThanOrEqual(760)
+    expect(fitted.top).toBeGreaterThanOrEqual(200)
+    expect(fitted.bottom).toBeLessThanOrEqual(740)
+    const ratioDiff = Math.abs((fitted.right - fitted.left) / (fitted.bottom - fitted.top) - 972 / 666)
+    expect(ratioDiff).toBeLessThan(0.03)
 
     const zoomed = computeLayout({
       width: 1536,

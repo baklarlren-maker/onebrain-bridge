@@ -6,6 +6,7 @@ export interface ShortcutHandlers {
   onDeck: (d: DeckId) => void
   onStageIndex: (idx: number) => void
   onRedockAll: () => void
+  onAssembleBridge: () => void
   onRestoreToBridge: () => void
   onToggleBridgeVisibility: () => void
 }
@@ -36,6 +37,7 @@ export function registerBridgeShortcuts(handlers: ShortcutHandlers): ShortcutReg
   }
 
   bind('CommandOrControl+Alt+Z', () => handlers.onRestoreToBridge())
+  bind('CommandOrControl+Alt+Home', () => handlers.onAssembleBridge())
   bind('CommandOrControl+Alt+Shift+R', () => handlers.onRedockAll())
   bind('CommandOrControl+Alt+Space', () => handlers.onToggleBridgeVisibility())
 

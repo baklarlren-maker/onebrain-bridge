@@ -35,6 +35,10 @@ export default function App(): React.ReactElement {
   const setSettingsOpen = useBridgeStore((s) => s.setSettingsOpen)
   const noiseOpen = useBridgeStore((s) => s.noiseOpen)
   const setNoiseOpen = useBridgeStore((s) => s.setNoiseOpen)
+  const sidebarDrawerOpen = useBridgeStore((s) => s.sidebarDrawerOpen)
+  const setSidebarDrawerOpen = useBridgeStore((s) => s.setSidebarDrawerOpen)
+  const hasSidebarRail = useBridgeStore((s) => Boolean(s.state?.layout.regions.sidebarRail))
+  const effectiveSidebarDrawer = sidebarDrawerOpen && hasSidebarRail
 
   const prevBootedRef = useRef(false)
 
@@ -68,8 +72,16 @@ export default function App(): React.ReactElement {
   }, [effectiveFxTier])
 
   useEffect(() => {
-    void window.starbridge.setOverlayPaused(gitOpen || topoExpanded || settingsOpen || noiseOpen)
-  }, [gitOpen, topoExpanded, settingsOpen, noiseOpen])
+    if (!hasSidebarRail && sidebarDrawerOpen) {
+      setSidebarDrawerOpen(false)
+    }
+  }, [hasSidebarRail, sidebarDrawerOpen, setSidebarDrawerOpen])
+
+  useEffect(() => {
+    void window.starbridge.setOverlayPaused(
+      gitOpen || topoExpanded || settingsOpen || noiseOpen || effectiveSidebarDrawer
+    )
+  }, [gitOpen, topoExpanded, settingsOpen, noiseOpen, effectiveSidebarDrawer])
 
   // HUD 本地快捷键：Esc 逐层退出；仅甲板模式且未在输入框打字时单键 1~4 快速切甲板
   useEffect(() => {
@@ -80,8 +92,10 @@ export default function App(): React.ReactElement {
       if (e.key === 'Escape') {
         if (settingsOpen) setSettingsOpen(false)
         else if (topoExpanded) setTopoExpanded(false)
+        else if (sidebarDrawerOpen) setSidebarDrawerOpen(false)
         else if (noiseOpen) setNoiseOpen(false)
         else if (gitOpen) setGitOpen(false)
+        else if (useBridgeStore.getState().state?.popoutSlot) void window.starbridge.popoutPortal(null)
         else if (useBridgeStore.getState().state?.focus) void window.starbridge.toggleFocus(null)
         return
       }
@@ -90,6 +104,7 @@ export default function App(): React.ReactElement {
         !inEditable &&
         !settingsOpen &&
         !topoExpanded &&
+        !sidebarDrawerOpen &&
         !noiseOpen &&
         !gitOpen &&
         !e.ctrlKey &&
@@ -104,7 +119,18 @@ export default function App(): React.ReactElement {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [settingsOpen, topoExpanded, noiseOpen, gitOpen, setSettingsOpen, setTopoExpanded, setNoiseOpen, setGitOpen])
+  }, [
+    settingsOpen,
+    topoExpanded,
+    sidebarDrawerOpen,
+    noiseOpen,
+    gitOpen,
+    setSettingsOpen,
+    setTopoExpanded,
+    setSidebarDrawerOpen,
+    setNoiseOpen,
+    setGitOpen
+  ])
 
   const onLowFps = useCallback((low: boolean) => {
     void window.starbridge.reportLowFps(low)

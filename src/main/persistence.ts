@@ -32,7 +32,7 @@ export function readJsonSafe<T>(filePath: string, fallback: T): SafeReadResult<T
     return { value: fallback, recoveredFromCorruption: false }
   }
   try {
-    const raw = fs.readFileSync(filePath, 'utf-8')
+    const raw = fs.readFileSync(filePath, 'utf-8').replace(/^\uFEFF/, '')
     if (!raw.trim()) throw new Error('empty json')
     return { value: JSON.parse(raw) as T, recoveredFromCorruption: false }
   } catch {

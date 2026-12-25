@@ -1,6 +1,8 @@
 import type { AppEntry } from '../config'
+import { NATIVE_MIN_DIP } from '../../shared/layout'
 import type { DockInfo, LayoutResult, MagnetPreview, NativeSlotId } from '../../shared/types'
-import { dipSlotToPhysical, type PhysicalRect } from './displays'
+import { dipSlotToPhysical, SLOT_HEADER_H, type PhysicalRect } from './displays'
+import { DwmPortalManager, type PortalEntry } from './dwm-portal'
 import { evaluateCrossSlotMagnet, isDraggedAway } from './magnet'
 import {
   animateWindowToRect,
@@ -9,17 +11,18 @@ import {
   enumTopLevelWindows,
   focusWindow,
   getVisibleFrameRect,
+  getWindowMinTrackSizeDip,
   getWindowRect,
   isLeftMouseDown,
+  isShellAboveAny,
   isWindowMaximized,
   isWindowMinimized,
   isWindowValid,
-  minimizeWindow,
-  raiseWindowNoActivate,
+  stackBridgeLayers,
   type NativeWindowInfo
 } from './win32'
 
-export type SlotAttachState = 'snapped' | 'free' | 'maximized'
+export type SlotAttachState = 'snapped' | 'free' | 'maximized' | 'portal' | 'popout'
 
 export interface ManagedWindow {
   slot: NativeSlotId
@@ -31,6 +34,7 @@ export interface ManagedWindow {
   lastTarget: PhysicalRect | null
   lastScale: number
   dragging: boolean
+  minSizeDip?: { w: number; h: number }
 }
 
 export interface MagnetTickResult {
@@ -111,8 +115,19 @@ export function matchWindowsToSlots(
 
 export class DockEngine {
   private managed = new Map<NativeSlotId, ManagedWindow>()
-  private visibleTargets = new Map<NativeSlotId, { phys: PhysicalRect; scale: number }>()
+  private visibleTargets = new Map<
+    NativeSlotId,
+    {
+      phys: PhysicalRect
+      scale: number
+      shellHwnd: number
+      shellRectDip: { x: number; y: number; w: number; h: number }
+      slotRectDip: { x: number; y: number; w: number; h: number }
+    }
+  >()
+  private portals = new DwmPortalManager()
   private shellHwnds = new Set<number>()
+  private hiddenTucked = new Map<number, Set<number>>()
   private lastMouseDown = false
   private lastMagnet: MagnetPreview = { targetSlot: null, draggedSlot: null, kind: null }
 
@@ -169,12 +184,13 @@ export class DockEngine {
     shells: Array<{
       hwnd: number
       originDip: { x: number; y: number }
+      sizeDip: { w: number; h: number }
       scaleFactor: number
       layout: LayoutResult
     }>,
-    options: { force?: boolean; suppressRaise?: boolean } = {}
+    options: { force?: boolean; suppressRaise?: boolean; popoutSlot?: NativeSlotId | null } = {}
   ): Partial<Record<NativeSlotId, DockInfo>> {
-    const { force = false, suppressRaise = false } = options
+    const { force = false, suppressRaise = false, popoutSlot = null } = options
     this.scan(apps)
 
     this.visibleTargets.clear()
@@ -186,12 +202,36 @@ export class DockEngine {
         if (!isNative) continue
         this.visibleTargets.set(nativeSlot, {
           phys: dipSlotToPhysical(rect, s.originDip, s.scaleFactor),
-          scale: s.scaleFactor
+          scale: s.scaleFactor,
+          shellHwnd: s.hwnd,
+          shellRectDip: { x: s.originDip.x, y: s.originDip.y, w: s.sizeDip.w, h: s.sizeDip.h },
+          slotRectDip: rect
         })
       }
     }
 
     const statuses: Partial<Record<NativeSlotId, DockInfo>> = {}
+    const portalRequests: PortalEntry[] = []
+    const layersByShell = new Map<
+      number,
+      {
+        snapped: number[]
+        popout: number[]
+        tucked: Array<{ hwnd: number; phys: PhysicalRect }>
+      }
+    >()
+    const ensureShellLayer = (shellHwnd: number) => {
+      let bucket = layersByShell.get(shellHwnd)
+      if (!bucket) {
+        bucket = { snapped: [], popout: [], tucked: [] }
+        layersByShell.set(shellHwnd, bucket)
+      }
+      return bucket
+    }
+    for (const s of shells) ensureShellLayer(s.hwnd)
+    this.hiddenTucked.clear()
+    const primaryShell = shells[0]
+    let popoutFocusHwnd = 0
 
     for (const app of Object.values(apps)) {
       const slot = app.slot
@@ -222,7 +262,7 @@ export class DockEngine {
         statuses[slot] = {
           status: 'free',
           title: managed.title,
-          detail: '已自由脱壳（拖近任意格位自动磁吸，或点「吸回」）'
+          detail: '已自由脱壳（拖近任意格位自动磁吸，或点「归位星桥」）'
         }
         continue
       }
@@ -237,19 +277,119 @@ export class DockEngine {
       }
 
       if (!target) {
-        minimizeWindow(managed.hwnd)
+        // 零最小化平滑隐藏：不调用 SW_MINIMIZE（防止豆包切回时触发 600×460 渲染器锁死 & 防止 GitHub Desktop / 飞书 DWM 缩略图变白），
+        // 改为收入主外壳正后方保活，且限定在外壳边界内零像素探出。
+        managed.attach = 'snapped'
+        if (primaryShell && !isWindowMinimized(managed.hwnd)) {
+          const curRect = getWindowRect(managed.hwnd)
+          const maxW = Math.max(400, Math.round((primaryShell.sizeDip.w - 20) * primaryShell.scaleFactor))
+          const maxH = Math.max(300, Math.round((primaryShell.sizeDip.h - 24) * primaryShell.scaleFactor))
+          const keepW = curRect ? Math.min(curRect.w, maxW) : Math.round(720 * primaryShell.scaleFactor)
+          const keepH = curRect ? Math.min(curRect.h, maxH) : Math.round(480 * primaryShell.scaleFactor)
+          const tuckPhys: PhysicalRect = {
+            x: Math.round((primaryShell.originDip.x + 10) * primaryShell.scaleFactor),
+            y: Math.round((primaryShell.originDip.y + 12) * primaryShell.scaleFactor),
+            w: keepW,
+            h: keepH
+          }
+          ensureShellLayer(primaryShell.hwnd).tucked.push({ hwnd: managed.hwnd, phys: tuckPhys })
+          let hset = this.hiddenTucked.get(primaryShell.hwnd)
+          if (!hset) {
+            hset = new Set()
+            this.hiddenTucked.set(primaryShell.hwnd, hset)
+          }
+          hset.add(managed.hwnd)
+        }
         statuses[slot] = { status: 'hidden', title: managed.title }
         continue
       }
 
-      const ok = dockWindowRect(managed.hwnd, target.phys, !suppressRaise)
+      // 实时测量或查表获取该原生应用的 OS 最小宽高底线（DIP）
+      if (!managed.minSizeDip) {
+        managed.minSizeDip =
+          getWindowMinTrackSizeDip(managed.hwnd, target.scale) ?? NATIVE_MIN_DIP[slot]
+      }
+      const minDip = managed.minSizeDip
+      const availDipW = target.slotRectDip.w - 2
+      const availDipH = Math.max(40, target.slotRectDip.h - SLOT_HEADER_H - 1)
+      const needsPortal =
+        slot !== 'command' &&
+        slot !== popoutSlot &&
+        Boolean(minDip && (availDipW < minDip.w - 8 || availDipH < minDip.h - 8))
+
+      if (slot === popoutSlot && minDip) {
+        // Focus Accordion Pop-out：临时按 ≥ 最小宽高在外壳居中弹起 1:1 完整原生交互窗
+        const popW = Math.min(target.shellRectDip.w - 28, Math.max(availDipW, minDip.w + 24))
+        const popH = Math.min(target.shellRectDip.h - 90, Math.max(availDipH, minDip.h + 24))
+        const popX = target.shellRectDip.x + Math.round((target.shellRectDip.w - popW) / 2)
+        const popY = target.shellRectDip.y + Math.max(42, Math.round((target.shellRectDip.h - popH) / 2))
+        const popPhys: PhysicalRect = {
+          x: Math.round(popX * target.scale),
+          y: Math.round(popY * target.scale),
+          w: Math.round(popW * target.scale),
+          h: Math.round(popH * target.scale)
+        }
+        managed.attach = 'popout'
+        dockWindowRect(managed.hwnd, popPhys, false)
+        if (!suppressRaise) {
+          ensureShellLayer(target.shellHwnd).popout.push(managed.hwnd)
+          popoutFocusHwnd = managed.hwnd
+        }
+        statuses[slot] = {
+          status: 'popout',
+          title: managed.title,
+          minSize: minDip,
+          detail: '实窗交互展开中（按 Ctrl+Alt+Z 或点击「缩回舱位」返回自适应视口）'
+        }
+        continue
+      }
+
+      if (needsPortal && minDip) {
+        // 约束感知自适应：原生最小尺寸超出当前格位 -> 将实窗藏于外壳正后方保活 60fps，并用 DWM 硬件等比缩放视口零溢出呈现
+        const hostW = Math.min(target.shellRectDip.w - 16, Math.max(minDip.w + 16, 680))
+        const hostH = Math.min(target.shellRectDip.h - 24, Math.max(minDip.h + 16, 480))
+        const tuckPhys: PhysicalRect = {
+          x: Math.round((target.shellRectDip.x + 8) * target.scale),
+          y: Math.round((target.shellRectDip.y + 12) * target.scale),
+          w: Math.round(hostW * target.scale),
+          h: Math.round(hostH * target.scale)
+        }
+        ensureShellLayer(target.shellHwnd).tucked.push({ hwnd: managed.hwnd, phys: tuckPhys })
+        managed.attach = 'portal'
+
+        const insetTop = Math.min(SLOT_HEADER_H, Math.max(0, target.slotRectDip.h - 40))
+        const footerH = 22
+        portalRequests.push({
+          slot,
+          destHwnd: target.shellHwnd,
+          srcHwnd: managed.hwnd,
+          destClientPhys: {
+            x: Math.round((target.slotRectDip.x + 2) * target.scale),
+            y: Math.round((target.slotRectDip.y + insetTop + 2) * target.scale),
+            w: Math.max(40, Math.round((target.slotRectDip.w - 4) * target.scale)),
+            h: Math.max(40, Math.round((target.slotRectDip.h - insetTop - footerH - 3) * target.scale))
+          }
+        })
+        statuses[slot] = {
+          status: 'portal',
+          title: managed.title,
+          minSize: minDip,
+          detail: `DWM 60fps 实时自适应视口（原生最小 ${minDip.w}×${minDip.h}）· 点击即可弹起实窗交互`
+        }
+        continue
+      }
+
+      managed.attach = 'snapped'
+      const ok = dockWindowRect(managed.hwnd, target.phys, false)
       if (ok) {
+        if (!suppressRaise) ensureShellLayer(target.shellHwnd).snapped.push(managed.hwnd)
         const actual = getVisibleFrameRect(managed.hwnd) ?? getWindowRect(managed.hwnd)
         const overflow =
           actual !== null && (actual.w > target.phys.w + 48 || actual.h > target.phys.h + 48)
         statuses[slot] = {
           status: overflow ? 'overflow' : 'docked',
           title: managed.title,
+          minSize: minDip,
           detail: overflow ? '该软件自带较大最小宽度，可切单窗大格或双击聚焦' : undefined
         }
       } else {
@@ -261,11 +401,28 @@ export class DockEngine {
       }
     }
 
+    // 确定性三层 Z 序链式编排（每个外壳独立成组，popout 排最前位于视觉最顶）：
+    for (const [shellHwnd, layer] of layersByShell.entries()) {
+      if (suppressRaise) {
+        // 模态弹窗/抽屉打开时：仅把后台 DWM 源窗压在外壳后方，不把实窗抬到外壳弹窗之上
+        stackBridgeLayers(shellHwnd, [], layer.tucked, false)
+      } else {
+        stackBridgeLayers(shellHwnd, [...layer.popout, ...layer.snapped], layer.tucked, true)
+      }
+    }
+    if (!suppressRaise && popoutFocusHwnd) {
+      focusWindow(popoutFocusHwnd)
+    }
+
+    // 同步全部 DWM 硬件实时缩放视口（弹窗打开时自动撤下防覆盖）
+    this.portals.sync(portalRequests, suppressRaise)
+
     return statuses
   }
 
-  /** 隐藏到托盘或最小化时重置拖拽/磁吸状态，防止后台幽灵吸回 */
+  /** 隐藏到托盘或最小化时撤下 DWM 缩略图并重置拖拽/磁吸状态，防止后台幽灵吸回 */
   resetDragState(): void {
+    this.portals.clearAll()
     this.lastMouseDown = false
     this.lastMagnet = { targetSlot: null, draggedSlot: null, kind: null }
     for (const m of this.managed.values()) {
@@ -297,6 +454,7 @@ export class DockEngine {
 
     for (const m of [...this.managed.values()]) {
       if (!isWindowValid(m.hwnd) || !m.lastTarget) continue
+      if (m.attach === 'portal' || m.attach === 'popout') continue
       if (isWindowMinimized(m.hwnd)) continue
 
       const maxed = isWindowMaximized(m.hwnd)
@@ -364,11 +522,82 @@ export class DockEngine {
   }
 
   raiseSnappedVisible(): void {
+    const byShell = new Map<
+      number,
+      { snapped: number[]; popout: number[]; tucked: Array<{ hwnd: number }> }
+    >()
+    const ensure = (shellHwnd: number) => {
+      let b = byShell.get(shellHwnd)
+      if (!b) {
+        b = { snapped: [], popout: [], tucked: [] }
+        byShell.set(shellHwnd, b)
+      }
+      return b
+    }
+
     for (const m of this.managed.values()) {
-      if (m.attach === 'snapped' && m.lastTarget && isWindowValid(m.hwnd) && !isWindowMinimized(m.hwnd)) {
-        raiseWindowNoActivate(m.hwnd)
+      const t = this.visibleTargets.get(m.slot)
+      if (!t || !isWindowValid(m.hwnd) || isWindowMinimized(m.hwnd)) continue
+      if (m.attach === 'snapped') ensure(t.shellHwnd).snapped.push(m.hwnd)
+      else if (m.attach === 'popout') ensure(t.shellHwnd).popout.push(m.hwnd)
+      else if (m.attach === 'portal') ensure(t.shellHwnd).tucked.push({ hwnd: m.hwnd })
+    }
+
+    for (const [shellHwnd, b] of byShell.entries()) {
+      const hidden = this.hiddenTucked.get(shellHwnd)
+      if (hidden) {
+        for (const h of hidden) {
+          if (isWindowValid(h) && !isWindowMinimized(h)) b.tucked.push({ hwnd: h })
+        }
+      }
+      // 外壳刚被用户聚焦时已在顶端，通过链式插序让实窗自然浮于外壳之上且不抢外壳焦点
+      stackBridgeLayers(shellHwnd, [...b.popout, ...b.snapped], b.tucked, false)
+    }
+  }
+
+  /**
+   * Z 序自愈守卫（0.05ms）：仅当星桥外壳意外盖住任意已吸附实窗时（例如在已聚焦的外壳内再次点击标签/文本框），
+   * 自动将外壳精准滑回实窗正下方；若用户切去了 Chrome 等外部软件，外壳并不在实窗上方，完全零干扰。
+   */
+  ensureBridgeZOrder(): boolean {
+    if (isLeftMouseDown()) return false
+    const byShell = new Map<
+      number,
+      { snapped: number[]; popout: number[]; tucked: Array<{ hwnd: number }> }
+    >()
+    const ensure = (shellHwnd: number) => {
+      let b = byShell.get(shellHwnd)
+      if (!b) {
+        b = { snapped: [], popout: [], tucked: [] }
+        byShell.set(shellHwnd, b)
+      }
+      return b
+    }
+
+    for (const m of this.managed.values()) {
+      const t = this.visibleTargets.get(m.slot)
+      if (!t || !isWindowValid(m.hwnd) || isWindowMinimized(m.hwnd)) continue
+      if (m.attach === 'snapped') ensure(t.shellHwnd).snapped.push(m.hwnd)
+      else if (m.attach === 'popout') ensure(t.shellHwnd).popout.push(m.hwnd)
+      else if (m.attach === 'portal') ensure(t.shellHwnd).tucked.push({ hwnd: m.hwnd })
+    }
+
+    let repaired = false
+    for (const [shellHwnd, b] of byShell.entries()) {
+      const active = [...b.popout, ...b.snapped]
+      if (active.length === 0) continue
+      if (isShellAboveAny(shellHwnd, active)) {
+        const hidden = this.hiddenTucked.get(shellHwnd)
+        if (hidden) {
+          for (const h of hidden) {
+            if (isWindowValid(h) && !isWindowMinimized(h)) b.tucked.push({ hwnd: h })
+          }
+        }
+        stackBridgeLayers(shellHwnd, active, b.tucked, false)
+        repaired = true
       }
     }
+    return repaired
   }
 
   async snapSlotBack(slot: NativeSlotId): Promise<boolean> {
@@ -395,6 +624,7 @@ export class DockEngine {
   }
 
   releaseAll(): void {
+    this.portals.clearAll()
     for (const m of this.managed.values()) {
       if (isWindowValid(m.hwnd)) clearWindowOwner(m.hwnd)
     }

@@ -22,7 +22,11 @@ export type WebSlotId = 'feishuWiki' | 'githubHome' | 'xList' | 'trending' | 'ra
 
 export type SlotId = NativeSlotId | WebSlotId
 
-export type RegionId = 'ticker' | 'status' | 'sidebarProjects' | 'sidebarMini' | 'sidebarGuide'
+export type UtilSlotId = 'obsidian' | 'githubDesktop' | 'feishuMinutes'
+export const UTIL_SLOTS: UtilSlotId[] = ['obsidian', 'githubDesktop', 'feishuMinutes']
+export const AI_STAGE_SLOTS: NativeSlotId[] = ['doubao', 'gemini']
+
+export type RegionId = 'ticker' | 'status' | 'sidebarProjects' | 'sidebarMini' | 'sidebarGuide' | 'sidebarRail'
 
 export type LayoutMode = 'deck' | 'panorama' | 'dual'
 export type ShellRole = 'single' | 'primary' | 'secondary'
@@ -45,6 +49,9 @@ export interface LayoutInput {
   focus: SlotId | null
   stageViewMode?: StageLayoutPref
   activeStageSlot?: Partial<Record<DeckId, SlotId>>
+  utilViewMode?: StageLayoutPref
+  activeUtilSlot?: UtilSlotId
+  sidebarCollapsed?: boolean
 }
 
 export interface LayoutResult {
@@ -112,12 +119,13 @@ export interface BootItem {
   detail?: string
 }
 
-export type DockStatus = 'docked' | 'missing' | 'overflow' | 'hidden' | 'free' | 'maximized'
+export type DockStatus = 'docked' | 'missing' | 'overflow' | 'hidden' | 'free' | 'maximized' | 'portal' | 'popout'
 
 export interface DockInfo {
   status: DockStatus
   title?: string
   detail?: string
+  minSize?: { w: number; h: number }
 }
 
 export interface MagnetPreview {
@@ -268,8 +276,12 @@ export interface ShellState {
   deck: DeckId
   preset: PresetId
   focus: SlotId | null
+  popoutSlot: NativeSlotId | null
   stageViewMode: StageLayoutPref
   activeStageSlot: Partial<Record<DeckId, SlotId>>
+  utilViewMode: StageLayoutPref
+  activeUtilSlot: UtilSlotId
+  sidebarCollapsed: boolean
   magnet: MagnetPreview
   magnetTarget: SlotId | null
   hasMaximizedApp: boolean

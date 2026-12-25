@@ -28,6 +28,8 @@ export const TopTickerBar: React.FC<Props> = React.memo(({ rect }) => {
   const preset = useBridgeStore((s) => s.state?.preset ?? 'default')
   const intel = useBridgeStore((s) => s.state?.intel)
   const sound = useBridgeStore((s) => s.state?.sound ?? true)
+  const sidebarCollapsed = useBridgeStore((s) => s.state?.sidebarCollapsed ?? false)
+  const hasRail = useBridgeStore((s) => Boolean(s.state?.layout.regions.sidebarRail))
   const setSettingsOpen = useBridgeStore((s) => s.setSettingsOpen)
   const flashToast = useBridgeStore((s) => s.flashToast)
 
@@ -94,6 +96,41 @@ export const TopTickerBar: React.FC<Props> = React.memo(({ rect }) => {
 
       <div className="win-controls no-drag">
         <button
+          className="hud-btn primary assemble-btn"
+          title="一键召唤所有已打开工具并整齐吸附回完整星桥模式 (Ctrl+Alt+Home)"
+          onClick={async () => {
+            playSfx('click', sound)
+            const res = await window.starbridge.assembleBridge({ launchMissing: false })
+            flashToast(
+              `🧲 已召回并归位 ${res.summonedCount} 个在线工具${res.missingCount > 0 ? `（另有 ${res.missingCount} 个未启动，可点 ⚡ 补齐）` : ''}`
+            )
+          }}
+        >
+          🧲 归位星桥
+        </button>
+        <button
+          className="hud-btn"
+          title="补齐尚未启动的核心工具并全部一键吸附归位"
+          onClick={async () => {
+            playSfx('click', sound)
+            const res = await window.starbridge.assembleBridge({ launchMissing: true })
+            flashToast(
+              res.missingCount > 0
+                ? `⚡ 已归位 ${res.summonedCount} 个在线工具，并正在拉起 ${res.missingCount} 个未开工具...`
+                : `✓ 全部 ${res.summonedCount} 个工具均已在星桥就位`
+            )
+          }}
+        >
+          ⚡
+        </button>
+        <button
+          className="hud-btn"
+          title={hasRail || sidebarCollapsed ? '展开固定右侧栏' : '将右侧栏收折为磁吸边轨（腾出更大主舞台）'}
+          onClick={() => void window.starbridge.setSidebarCollapsed(!(hasRail || sidebarCollapsed))}
+        >
+          {hasRail || sidebarCollapsed ? '◧' : '◨'}
+        </button>
+        <button
           className="hud-btn"
           title="舰桥配置中心（雷达关键词 / X 列表 / 子项目排序 / 伴飞风格）"
           onClick={() => {
@@ -113,17 +150,6 @@ export const TopTickerBar: React.FC<Props> = React.memo(({ rect }) => {
           }}
         >
           📡
-        </button>
-        <button
-          className="hud-btn"
-          title="强制重新吸附全部原生窗口 (Ctrl+Alt+Shift+R)"
-          onClick={() => {
-            playSfx('click', sound)
-            void window.starbridge.redockAll()
-            flashToast('已重新对齐全部吸附窗口')
-          }}
-        >
-          重吸
         </button>
         <button
           className="hud-btn"

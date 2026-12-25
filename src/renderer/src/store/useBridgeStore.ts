@@ -71,6 +71,7 @@ interface BridgeUiStore {
   topoExpanded: boolean
   settingsOpen: boolean
   noiseOpen: boolean
+  sidebarDrawerOpen: boolean
   projTab: 'projects' | 'board'
   guideTab: 'topo' | 'guide'
   selectedEnsembleNode: string | null
@@ -82,6 +83,7 @@ interface BridgeUiStore {
   setTopoExpanded: (v: boolean) => void
   setSettingsOpen: (v: boolean) => void
   setNoiseOpen: (v: boolean) => void
+  setSidebarDrawerOpen: (v: boolean) => void
   setProjTab: (tab: 'projects' | 'board') => void
   setGuideTab: (tab: 'topo' | 'guide') => void
   setSelectedEnsembleNode: (id: string | null) => void
@@ -98,6 +100,7 @@ export const useBridgeStore = create<BridgeUiStore>((set) => ({
   topoExpanded: false,
   settingsOpen: false,
   noiseOpen: false,
+  sidebarDrawerOpen: false,
   projTab: 'projects',
   guideTab: 'topo',
   selectedEnsembleNode: null,
@@ -121,6 +124,7 @@ export const useBridgeStore = create<BridgeUiStore>((set) => ({
   setTopoExpanded: (v) => set({ topoExpanded: v }),
   setSettingsOpen: (v) => set({ settingsOpen: v }),
   setNoiseOpen: (v) => set({ noiseOpen: v }),
+  setSidebarDrawerOpen: (v) => set({ sidebarDrawerOpen: v }),
   setProjTab: (tab) => set({ projTab: tab }),
   setGuideTab: (tab) => set({ guideTab: tab }),
   setSelectedEnsembleNode: (id) =>
