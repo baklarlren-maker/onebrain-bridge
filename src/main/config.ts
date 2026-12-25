@@ -138,7 +138,10 @@ export function loadConfig(rootDir: string, hostname = os.hostname()): LoadedCon
       exe: expandEnvVars(merged.vpn.exe),
       configDir: expandEnvVars(merged.vpn.configDir)
     },
-    repos: merged.repos.map((r) => ({ ...r, path: expandEnvVars(r.path) }))
+    repos: merged.repos.map((r) => {
+      const expanded = expandEnvVars(r.path)
+      return { ...r, path: expanded === '.' ? rootDir : path.isAbsolute(expanded) ? expanded : path.resolve(rootDir, expanded) }
+    })
   }
 
   return { config, configPath: filePath, machine: hostname, isExampleFallback }
