@@ -1,11 +1,12 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { app, BrowserWindow, globalShortcut, ipcMain, powerMonitor, screen, shell } from 'electron'
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, powerMonitor, screen, shell } from 'electron'
 import { MessageBoard } from './board'
 import {
   loadConfig,
   loadDisplayPrefs,
   saveDisplayPrefs,
+  saveLocalRepos,
   type LoadedConfig
 } from './config'
 import { LocalBridgeServer } from './dispatch/bridge'
@@ -14,8 +15,9 @@ import { buildDisplaySignature, type DisplayDescriptor, type PhysicalRect } from
 import { DockEngine } from './dock/engine'
 import { getWindowState, hwndFromBuffer, restoreWindowRaw } from './dock/win32'
 import { openRepoInGitHubDesktop, scanAllRepos } from './git/status'
-import { fetchAllIntel } from './intel/fetcher'
+import { fetchAllIntel, readRadarSettings, saveRadarSettings } from './intel/fetcher'
 import { ensureAppRunning, launchSingleApp } from './launcher'
+import { discoverObsidianVaults } from './obsidian'
 import { scanAllProjectCards } from './projects'
 import { connectPreferredVpn, getVpnStatus } from './vpn/clash'
 import { WebViewManager, type EmbeddedWebSlot } from './webviews'
@@ -34,6 +36,7 @@ import {
   type NativeSlotId,
   type PresetId,
   type ProjectCardData,
+  type RadarSettings,
   type RepoStatus,
   type ShellRole,
   type ShellState,
@@ -163,6 +166,10 @@ function getShellState(shellInst: ShellInstance): ShellState {
     sound,
     onBattery,
     webUrls: loaded.config.web,
+    radarSettings: readRadarSettings(projectRoot),
+    obsidianVaults: discoverObsidianVaults(loaded.config.apps.obsidian?.vaults ?? []),
+    projectRoot,
+    folderRenamed: path.basename(projectRoot).includes('星桥'),
     bridgePort: bridgeServer.getPort() || undefined,
     lastFx,
     tagline: loaded.config.tagline,
@@ -809,6 +816,16 @@ function registerShortcuts(): void {
       persistPrefs()
       syncDocking()
     })
+    globalShortcut.register(`Alt+${d}`, () => {
+      const list = DECK_SLOTS[deck]
+      const targetSlot = list?.[d - 1]
+      if (!targetSlot) return
+      activeStageSlot = { ...activeStageSlot, [deck]: targetSlot }
+      preset = 'default'
+      focus = null
+      emitFx({ type: 'teleport', toSlot: targetSlot })
+      syncDocking()
+    })
   }
   globalShortcut.register('CommandOrControl+Shift+R', () => {
     syncDocking({ force: true })
@@ -945,6 +962,49 @@ function registerIpc(): void {
     loaded.config.web.xList = url.trim()
     persistPrefs()
     syncDocking()
+  })
+
+  ipcMain.handle('bridge:save-radar-settings', async (_e, next: RadarSettings) => {
+    saveRadarSettings(projectRoot, next)
+    broadcastState()
+    await refreshIntelData()
+  })
+
+  ipcMain.handle('bridge:move-repo', async (_e, index: number, dir: 'up' | 'down') => {
+    const list = [...loaded.config.repos]
+    const targetIdx = dir === 'up' ? index - 1 : index + 1
+    if (index < 0 || index >= list.length || targetIdx < 0 || targetIdx >= list.length) return
+    const [item] = list.splice(index, 1)
+    list.splice(targetIdx, 0, item)
+    loaded.config.repos = list
+    saveLocalRepos(projectRoot, list, loaded.machine)
+    await refreshProjectData()
+  })
+
+  ipcMain.handle('bridge:add-repo-dialog', async () => {
+    const hostWin = shells[0]?.win
+    const res = await dialog.showOpenDialog(hostWin, {
+      title: '选择要接入星桥的子项目文件夹',
+      properties: ['openDirectory']
+    })
+    if (res.canceled || !res.filePaths[0]) return { added: false }
+    const picked = res.filePaths[0]
+    if (loaded.config.repos.some((r) => path.resolve(r.path).toLowerCase() === path.resolve(picked).toLowerCase())) {
+      return { added: false }
+    }
+    const name = path.basename(picked)
+    loaded.config.repos = [...loaded.config.repos, { name, path: picked }]
+    saveLocalRepos(projectRoot, loaded.config.repos, loaded.machine)
+    await refreshProjectData()
+    return { added: true, name }
+  })
+
+  ipcMain.handle('bridge:remove-repo', async (_e, repoPath: string) => {
+    loaded.config.repos = loaded.config.repos.filter(
+      (r) => path.resolve(r.path).toLowerCase() !== path.resolve(repoPath).toLowerCase()
+    )
+    saveLocalRepos(projectRoot, loaded.config.repos, loaded.machine)
+    await refreshProjectData()
   })
 
   ipcMain.handle('bridge:set-overlay-paused', (_e, paused: boolean) => {

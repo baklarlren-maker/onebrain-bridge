@@ -302,7 +302,8 @@ export function dockWindowRect(
 ): boolean {
   if (!isWindowValid(hwnd)) return false
 
-  if (IsIconic(hwnd) || IsZoomed(hwnd)) {
+  const wasTransitioning = Boolean(IsIconic(hwnd) || IsZoomed(hwnd))
+  if (wasTransitioning) {
     ShowWindow(hwnd, SW_RESTORE)
   }
 
@@ -314,6 +315,7 @@ export function dockWindowRect(
 
   const cur = getWindowRect(hwnd)
   const samePos =
+    !wasTransitioning &&
     cur !== null &&
     Math.abs(cur.x - x) <= 3 &&
     Math.abs(cur.y - y) <= 3 &&
@@ -332,7 +334,12 @@ export function dockWindowRect(
   const ok = Boolean(SetWindowPos(hwnd, HWND_TOP, x, y, w, h, flags))
   if (ok) {
     syncChromiumD3dChild(hwnd)
-    setTimeout(() => syncChromiumD3dChild(hwnd), 140)
+    setTimeout(() => {
+      if (wasTransitioning && isWindowValid(hwnd) && !IsIconic(hwnd)) {
+        SetWindowPos(hwnd, HWND_TOP, x, y, w, h, flags)
+      }
+      syncChromiumD3dChild(hwnd)
+    }, 120)
   }
   return ok
 }

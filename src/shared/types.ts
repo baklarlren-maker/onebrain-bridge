@@ -180,6 +180,23 @@ export interface BoardEntry {
   link?: string
 }
 
+export interface RadarSettings {
+  keywords: string[]
+  escalateThreshold: number
+  maxEscalated: number
+  sources: {
+    hackerNews: boolean
+    huggingFaceDailyPapers: boolean
+    arxiv: boolean
+    localInsights: boolean
+  }
+}
+
+export interface ObsidianVaultInfo {
+  name: string
+  path: string
+}
+
 export interface FxEvent {
   id: number
   type: 'beam' | 'warp' | 'teleport' | 'handoff'
@@ -215,6 +232,10 @@ export interface ShellState {
   sound: boolean
   onBattery: boolean
   webUrls: { feishuWiki: string; githubHome: string; xList: string }
+  radarSettings: RadarSettings
+  obsidianVaults: ObsidianVaultInfo[]
+  projectRoot: string
+  folderRenamed: boolean
   bridgePort?: number
   lastFx: FxEvent | null
   tagline: string

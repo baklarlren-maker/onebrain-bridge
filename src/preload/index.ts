@@ -6,6 +6,7 @@ import type {
   LayoutMode,
   NativeSlotId,
   PresetId,
+  RadarSettings,
   ShellState,
   SlotId,
   StageLayoutPref,
@@ -41,6 +42,10 @@ export interface BridgeApi {
   openPathExternal: (target: string) => Promise<void>
   reloadWebSlot: (slot: EmbeddedWebSlot) => Promise<void>
   setXListUrl: (url: string) => Promise<void>
+  saveRadarSettings: (next: RadarSettings) => Promise<void>
+  moveRepo: (index: number, dir: 'up' | 'down') => Promise<void>
+  addRepoDialog: () => Promise<{ added: boolean; name?: string }>
+  removeRepo: (repoPath: string) => Promise<void>
   setOverlayPaused: (paused: boolean) => Promise<void>
   refreshIntel: () => Promise<void>
   refreshProjects: () => Promise<void>
@@ -88,6 +93,10 @@ const api: BridgeApi = {
   openPathExternal: (target) => ipcRenderer.invoke('bridge:open-external', target),
   reloadWebSlot: (slot) => ipcRenderer.invoke('bridge:reload-web-slot', slot),
   setXListUrl: (url) => ipcRenderer.invoke('bridge:set-x-list-url', url),
+  saveRadarSettings: (next) => ipcRenderer.invoke('bridge:save-radar-settings', next),
+  moveRepo: (index, dir) => ipcRenderer.invoke('bridge:move-repo', index, dir),
+  addRepoDialog: () => ipcRenderer.invoke('bridge:add-repo-dialog'),
+  removeRepo: (repoPath) => ipcRenderer.invoke('bridge:remove-repo', repoPath),
   setOverlayPaused: (paused) => ipcRenderer.invoke('bridge:set-overlay-paused', paused),
   refreshIntel: () => ipcRenderer.invoke('bridge:refresh-intel'),
   refreshProjects: () => ipcRenderer.invoke('bridge:refresh-projects'),

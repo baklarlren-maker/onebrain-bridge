@@ -1,0 +1,79 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { saveLocalRepos } from '../src/main/config'
+import { loadRadarManifest, readRadarSettings, saveRadarSettings } from '../src/main/intel/fetcher'
+import { discoverObsidianVaults } from '../src/main/obsidian'
+
+describe('settings（雷达本地覆盖 / 子项目顺序持久化 / Obsidian 多库自动发现）', () => {
+  it('saveRadarSettings 写入本地覆盖文件并自动合并到 loadRadarManifest', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-radar-'))
+    try {
+      fs.writeFileSync(
+        path.join(tmp, 'radar.sources.json'),
+        JSON.stringify({
+          keywords: ['agent'],
+          escalateThreshold: 55,
+          maxEscalated: 6,
+          sources: { hackerNews: { enabled: true, limit: 8 } }
+        })
+      )
+      saveRadarSettings(tmp, {
+        keywords: ['量子', '多智能体', '量子'],
+        escalateThreshold: 70,
+        maxEscalated: 4,
+        sources: { hackerNews: false, huggingFaceDailyPapers: true, arxiv: true, localInsights: true }
+      })
+      const m = loadRadarManifest(tmp)
+      expect(m.keywords).toEqual(['量子', '多智能体'])
+      expect(m.escalateThreshold).toBe(70)
+      expect(m.maxEscalated).toBe(4)
+      expect(m.sources.hackerNews?.enabled).toBe(false)
+      expect(readRadarSettings(tmp).sources.huggingFaceDailyPapers).toBe(true)
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('saveLocalRepos 将自身根目录规范为 "." 并保留顺序', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-repos-'))
+    try {
+      saveLocalRepos(
+        tmp,
+        [
+          { name: '星桥', path: tmp },
+          { name: '清清公开仓', path: 'D:\\demo\\public' }
+        ],
+        'TEST-HOST'
+      )
+      const saved = JSON.parse(fs.readFileSync(path.join(tmp, 'config.local.json'), 'utf-8'))
+      expect(saved.repos).toEqual([
+        { name: '星桥', path: '.' },
+        { name: '清清公开仓', path: 'D:\\demo\\public' }
+      ])
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('discoverObsidianVaults 自动合并并去重中英文库路径', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-obs-'))
+    try {
+      fs.mkdirSync(path.join(tmp, 'obsidian'), { recursive: true })
+      fs.writeFileSync(
+        path.join(tmp, 'obsidian', 'obsidian.json'),
+        JSON.stringify({
+          vaults: {
+            v1: { path: 'D:\\OneBrain' },
+            v2: { path: 'D:\\工作\\写作' }
+          }
+        })
+      )
+      const vaults = discoverObsidianVaults(['D:\\OneBrain', 'D:\\工作\\IP内容版本2'], tmp)
+      expect(vaults.map((v) => v.name)).toEqual(['OneBrain', 'IP内容版本2', '写作'])
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+})

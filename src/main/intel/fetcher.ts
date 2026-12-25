@@ -6,7 +6,7 @@ import net from 'node:net'
 import path from 'node:path'
 import tls from 'node:tls'
 import { promisify } from 'node:util'
-import type { IntelBundle, IntelItem, IntelSourceKind } from '../../shared/types'
+import type { IntelBundle, IntelItem, IntelSourceKind, RadarSettings } from '../../shared/types'
 
 const execFileAsync = promisify(execFile)
 
@@ -22,12 +22,17 @@ export interface RadarManifest {
   }
 }
 
+function localRadarOverridePath(rootDir: string): string {
+  return path.join(rootDir, '.starbridge-state', 'radar.local.json')
+}
+
 export function loadRadarManifest(rootDir: string): RadarManifest {
   const file = path.join(rootDir, 'radar.sources.json')
+  let base: RadarManifest
   try {
-    return JSON.parse(fs.readFileSync(file, 'utf-8')) as RadarManifest
+    base = JSON.parse(fs.readFileSync(file, 'utf-8')) as RadarManifest
   } catch {
-    return {
+    base = {
       keywords: ['agent', 'llm', 'ai', 'mcp', 'quantum', '脑机', '智能体'],
       escalateThreshold: 55,
       maxEscalated: 6,
@@ -39,6 +44,76 @@ export function loadRadarManifest(rootDir: string): RadarManifest {
       }
     }
   }
+
+  const localPath = localRadarOverridePath(rootDir)
+  if (fs.existsSync(localPath)) {
+    try {
+      const ov = JSON.parse(fs.readFileSync(localPath, 'utf-8')) as Partial<RadarSettings>
+      if (Array.isArray(ov.keywords)) base.keywords = ov.keywords
+      if (typeof ov.escalateThreshold === 'number') base.escalateThreshold = ov.escalateThreshold
+      if (typeof ov.maxEscalated === 'number') base.maxEscalated = ov.maxEscalated
+      if (ov.sources) {
+        if (typeof ov.sources.hackerNews === 'boolean') {
+          base.sources.hackerNews = { limit: 8, ...base.sources.hackerNews, enabled: ov.sources.hackerNews }
+        }
+        if (typeof ov.sources.huggingFaceDailyPapers === 'boolean') {
+          base.sources.huggingFaceDailyPapers = {
+            limit: 8,
+            ...base.sources.huggingFaceDailyPapers,
+            enabled: ov.sources.huggingFaceDailyPapers
+          }
+        }
+        if (typeof ov.sources.arxiv === 'boolean') {
+          base.sources.arxiv = {
+            query: 'cat:cs.AI OR cat:cs.CL',
+            limit: 8,
+            ...base.sources.arxiv,
+            enabled: ov.sources.arxiv
+          }
+        }
+        if (typeof ov.sources.localInsights === 'boolean') {
+          base.sources.localInsights = { enabled: ov.sources.localInsights }
+        }
+      }
+    } catch {
+      // ignore corrupted override
+    }
+  }
+
+  return base
+}
+
+export function readRadarSettings(rootDir: string): RadarSettings {
+  const m = loadRadarManifest(rootDir)
+  return {
+    keywords: m.keywords,
+    escalateThreshold: m.escalateThreshold,
+    maxEscalated: m.maxEscalated,
+    sources: {
+      hackerNews: m.sources.hackerNews?.enabled ?? true,
+      huggingFaceDailyPapers: m.sources.huggingFaceDailyPapers?.enabled ?? true,
+      arxiv: m.sources.arxiv?.enabled ?? true,
+      localInsights: m.sources.localInsights?.enabled ?? true
+    }
+  }
+}
+
+export function saveRadarSettings(rootDir: string, next: RadarSettings): RadarSettings {
+  const sanitized: RadarSettings = {
+    keywords: [...new Set(next.keywords.map((k) => k.trim()).filter(Boolean))],
+    escalateThreshold: Math.min(95, Math.max(20, Math.round(next.escalateThreshold))),
+    maxEscalated: Math.min(20, Math.max(1, Math.round(next.maxEscalated))),
+    sources: {
+      hackerNews: Boolean(next.sources.hackerNews),
+      huggingFaceDailyPapers: Boolean(next.sources.huggingFaceDailyPapers),
+      arxiv: Boolean(next.sources.arxiv),
+      localInsights: Boolean(next.sources.localInsights)
+    }
+  }
+  const localPath = localRadarOverridePath(rootDir)
+  fs.mkdirSync(path.dirname(localPath), { recursive: true })
+  fs.writeFileSync(localPath, JSON.stringify(sanitized, null, 2), 'utf-8')
+  return sanitized
 }
 
 /**

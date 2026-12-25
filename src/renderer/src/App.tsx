@@ -18,6 +18,7 @@ import {
   type ThemeId
 } from '@shared/types'
 import { AstronautCursor } from './components/AstronautCursor'
+import { SettingsModal } from './components/SettingsModal'
 import { StarfieldBg } from './components/StarfieldBg'
 import { TopologyGraph } from './components/TopologyGraph'
 import { playSfx } from './sound'
@@ -47,12 +48,14 @@ export default function App(): React.ReactElement {
   const [state, setState] = useState<ShellState | null>(null)
   const [gitOpen, setGitOpen] = useState(false)
   const [topoExpanded, setTopoExpanded] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const [projTab, setProjTab] = useState<'projects' | 'board'>('projects')
   const [guideTab, setGuideTab] = useState<'topo' | 'guide'>('topo')
   const [showFoldedIntel, setShowFoldedIntel] = useState(false)
   const [xInput, setXInput] = useState('')
   const [dispatchTo, setDispatchTo] = useState<NativeSlotId>('doubao')
   const [dispatchText, setDispatchText] = useState('')
+  const [coolingId, setCoolingId] = useState<string | null>(null)
   const [toast, setToast] = useState<string | null>(null)
   const prevBootedRef = useRef(false)
 
@@ -92,20 +95,21 @@ export default function App(): React.ReactElement {
 
   // 弹出层打开时临时暂停 WebContentsView，避免遮挡弹层
   useEffect(() => {
-    void window.starbridge.setOverlayPaused(gitOpen || topoExpanded)
-  }, [gitOpen, topoExpanded])
+    void window.starbridge.setOverlayPaused(gitOpen || topoExpanded || settingsOpen)
+  }, [gitOpen, topoExpanded, settingsOpen])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
-        if (topoExpanded) setTopoExpanded(false)
+        if (settingsOpen) setSettingsOpen(false)
+        else if (topoExpanded) setTopoExpanded(false)
         else if (gitOpen) setGitOpen(false)
         else if (state?.focus) void window.starbridge.toggleFocus(null)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [state?.focus, topoExpanded, gitOpen])
+  }, [state?.focus, topoExpanded, gitOpen, settingsOpen])
 
   const onLowFps = useCallback((low: boolean) => {
     void window.starbridge.reportLowFps(low)
@@ -271,6 +275,13 @@ export default function App(): React.ReactElement {
           <div className="win-controls no-drag">
             <button
               className="hud-btn"
+              title="舰桥配置中心（雷达关键词 / X 列表 / 子项目排序与接入）"
+              onClick={() => setSettingsOpen(true)}
+            >
+              ⚙ 配置
+            </button>
+            <button
+              className="hud-btn"
               title="刷新三路情报"
               onClick={() => void window.starbridge.refreshIntel()}
             >
@@ -390,13 +401,43 @@ export default function App(): React.ReactElement {
                     ⇄
                   </button>
                 )}
-                {isEmbeddedWeb && hasValidWeb && (
-                  <button
-                    className="mini-btn"
-                    onClick={() => void window.starbridge.reloadWebSlot(slotId)}
+                {slotId === 'obsidian' && state.obsidianVaults.length > 0 && (
+                  <select
+                    className="hud-select"
+                    defaultValue=""
+                    title="一键切换 Obsidian 知识库"
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        void window.starbridge.openObsidianVault(e.target.value)
+                        flashToast(`正在切到 Obsidian 库：${e.target.value}`)
+                        e.target.value = ''
+                      }
+                    }}
                   >
-                    刷新
-                  </button>
+                    <option value="">切换库 ▾</option>
+                    {state.obsidianVaults.map((v) => (
+                      <option key={v.path} value={v.name}>
+                        {v.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {isEmbeddedWeb && hasValidWeb && (
+                  <>
+                    <button
+                      className="mini-btn"
+                      onClick={() => void window.starbridge.reloadWebSlot(slotId)}
+                    >
+                      刷新
+                    </button>
+                    <button
+                      className="mini-btn"
+                      title="在系统默认浏览器打开"
+                      onClick={() => void window.starbridge.openPathExternal(webUrl)}
+                    >
+                      ↗
+                    </button>
+                  </>
                 )}
                 {(slotId === 'trending' || slotId === 'radar') && (
                   <button className="mini-btn" onClick={() => void window.starbridge.refreshIntel()}>
@@ -547,14 +588,26 @@ export default function App(): React.ReactElement {
                 任务板 ({state.board.length})
               </button>
             </div>
-            <button className="mini-btn" onClick={() => void window.starbridge.refreshProjects()}>
-              刷新
-            </button>
+            <div style={{ display: 'flex', gap: 4 }}>
+              <button
+                className="mini-btn accent"
+                title="接入新的子项目文件夹"
+                onClick={async () => {
+                  const res = await window.starbridge.addRepoDialog()
+                  if (res.added) flashToast(`已接入新子项目：${res.name}`)
+                }}
+              >
+                + 项目
+              </button>
+              <button className="mini-btn" onClick={() => void window.starbridge.refreshProjects()}>
+                刷新
+              </button>
+            </div>
           </div>
 
           {projTab === 'projects' ? (
             <div className="side-content">
-              {state.projects.map((p) => (
+              {state.projects.map((p, idx) => (
                 <div key={p.id} className="repo-card">
                   <div className="repo-card-top">
                     <span className="repo-name">{p.name}</span>
@@ -576,8 +629,12 @@ export default function App(): React.ReactElement {
                   <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 2 }}>
                     <button
                       className="mini-btn accent"
-                      title="发射光束并将进度推进指令粘贴到左侧反重力总控输入框（你按回车发送）"
+                      disabled={coolingId === p.id}
+                      title="发射光束并将进度推进指令粘贴到左侧反重力总控输入框（你按回车发送，1.8s 防连点）"
                       onClick={async () => {
+                        if (coolingId === p.id) return
+                        setCoolingId(p.id)
+                        setTimeout(() => setCoolingId((c) => (c === p.id ? null : c)), 1800)
                         const res = await window.starbridge.dispatchText({
                           to: 'command',
                           text: p.continuePrompt,
@@ -587,7 +644,7 @@ export default function App(): React.ReactElement {
                         flashToast(res.detail ?? '已填进总控')
                       }}
                     >
-                      🚀 立即继续
+                      {coolingId === p.id ? '✓ 已填入总控' : '🚀 立即继续'}
                     </button>
                     {p.vaultName && (
                       <button
@@ -609,6 +666,15 @@ export default function App(): React.ReactElement {
                     >
                       GH
                     </button>
+                    {idx > 0 && (
+                      <button
+                        className="mini-btn"
+                        title="上移一栏"
+                        onClick={() => void window.starbridge.moveRepo(idx, 'up')}
+                      >
+                        ↑
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -749,6 +815,10 @@ export default function App(): React.ReactElement {
                   <li>
                     <span>一键重新吸附</span>
                     <kbd>Ctrl+Shift+R</kbd>
+                  </li>
+                  <li>
+                    <span>切同甲板内各应用</span>
+                    <kbd>Alt+1~4</kbd>
                   </li>
                   <li>
                     <span>退出全屏/缩回星桥</span>
@@ -901,6 +971,11 @@ export default function App(): React.ReactElement {
             </div>
           ))}
         </div>
+      )}
+
+      {/* 舰桥配置中心模态框 */}
+      {settingsOpen && (
+        <SettingsModal state={state} onClose={() => setSettingsOpen(false)} onToast={flashToast} />
       )}
 
       {/* 星桥全屏星图模态框 */}

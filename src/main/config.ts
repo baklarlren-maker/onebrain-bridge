@@ -186,3 +186,27 @@ export function saveDisplayPrefs(
   all[displaySig] = { ...all[displaySig], ...prefs }
   fs.writeFileSync(file, JSON.stringify(all, null, 2), 'utf-8')
 }
+
+/** 将调整后的项目仓库列表写回本机 config.local.<电脑名>.json（不改动公开模板） */
+export function saveLocalRepos(
+  rootDir: string,
+  repos: RepoEntry[],
+  hostname = os.hostname()
+): void {
+  const hostPath = path.join(rootDir, `config.local.${hostname}.json`)
+  const target = fs.existsSync(hostPath) ? hostPath : path.join(rootDir, 'config.local.json')
+  let cur: Record<string, unknown> = {}
+  if (fs.existsSync(target)) {
+    try {
+      cur = JSON.parse(fs.readFileSync(target, 'utf-8')) as Record<string, unknown>
+    } catch {
+      cur = {}
+    }
+  }
+  const normalized = repos.map((r) => ({
+    name: r.name,
+    path: path.resolve(r.path).toLowerCase() === path.resolve(rootDir).toLowerCase() ? '.' : r.path
+  }))
+  cur.repos = normalized
+  fs.writeFileSync(target, JSON.stringify(cur, null, 2), 'utf-8')
+}
