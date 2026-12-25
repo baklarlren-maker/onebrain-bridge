@@ -2,9 +2,11 @@ import React, { useState } from 'react'
 import { DECK_SLOTS } from '@shared/layout'
 import {
   AI_STAGE_SLOTS,
+  FOCUS_TOOL_SLOTS,
   NATIVE_SLOTS,
   SLOT_LABELS,
   UTIL_SLOTS,
+  type FocusToolSlotId,
   type IntelItem,
   type NativeSlotId,
   type Rect,
@@ -31,6 +33,14 @@ const UTIL_SHORT_LABELS: Record<UtilSlotId, string> = {
   feishuMinutes: '会议转写'
 }
 
+const FOCUS_TOOL_LABELS: Record<FocusToolSlotId, string> = {
+  doubao: '豆包',
+  gemini: 'Gemini',
+  obsidian: 'Obsidian',
+  githubDesktop: 'GitHub Desktop',
+  feishuMinutes: '会议转写'
+}
+
 export const SlotGrid: React.FC = React.memo(() => {
   const layout = useBridgeStore((s) => s.state?.layout)
   const dockMap = useBridgeStore((s) => s.state?.dock)
@@ -39,7 +49,8 @@ export const SlotGrid: React.FC = React.memo(() => {
   const deck = useBridgeStore((s) => s.state?.deck ?? 1)
   const preset = useBridgeStore((s) => s.state?.preset ?? 'default')
   const focus = useBridgeStore((s) => s.state?.focus ?? null)
-  const stageViewMode = useBridgeStore((s) => s.state?.stageViewMode ?? 'tabs')
+  const stageViewMode = useBridgeStore((s) => s.state?.stageViewMode ?? 'focus')
+  const activeFocusTool = useBridgeStore((s) => s.state?.activeFocusTool ?? 'doubao')
   const utilViewMode = useBridgeStore((s) => s.state?.utilViewMode ?? 'tabs')
   const magnet = useBridgeStore((s) => s.state?.magnet)
   const theme = useBridgeStore((s) => s.state?.theme ?? 'deep-space')
@@ -154,8 +165,9 @@ export const SlotGrid: React.FC = React.memo(() => {
         )
 
         const isDeck1 = mode === 'deck' && preset === 'default' && focus === null && deck === 1
-        const isDeck1Ai = isDeck1 && AI_STAGE_SLOTS.includes(slotId as NativeSlotId)
-        const isDeck1Util = isDeck1 && UTIL_SLOTS.includes(slotId as UtilSlotId)
+        const isDeck1FocusMain = isDeck1 && stageViewMode === 'focus' && FOCUS_TOOL_SLOTS.includes(slotId as FocusToolSlotId)
+        const isDeck1Ai = isDeck1 && stageViewMode !== 'focus' && AI_STAGE_SLOTS.includes(slotId as NativeSlotId)
+        const isDeck1Util = isDeck1 && stageViewMode !== 'focus' && UTIL_SLOTS.includes(slotId as UtilSlotId)
         const isDeck2Switch =
           mode === 'deck' &&
           preset === 'default' &&
@@ -205,8 +217,8 @@ export const SlotGrid: React.FC = React.memo(() => {
               }}
               title={
                 isPortal
-                  ? 'DWM 硬件实时视口：单击画面或点「展开交互」弹出真窗口，Ctrl+Alt+Z 缩回'
-                  : '双击放大聚焦 / Ctrl+Alt+Z 随时缩回星桥'
+                  ? 'DWM 硬件实时视口：单击画面或点「交互」弹出隔离真窗口，Ctrl+Alt+End 或拖回缩回'
+                  : '双击放大聚焦 / Ctrl+Alt+End 随时缩回星桥'
               }
             >
               <div className="slot-title-group">
@@ -267,20 +279,50 @@ export const SlotGrid: React.FC = React.memo(() => {
               </div>
 
               <div className="slot-actions">
+                {isDeck1FocusMain && (
+                  <>
+                    <button
+                      className="mini-btn"
+                      title="切至 6 窗高密度总览（豆包+Gemini并排 + 底部三合一工具舱）"
+                      onClick={() => {
+                        void window.starbridge.setUtilViewMode('split')
+                        void window.starbridge.setStageViewMode('split')
+                      }}
+                    >
+                      6窗总览
+                    </button>
+                    <button
+                      className="mini-btn"
+                      title="切至上下分格（上方 AI + 下方工具舱 + 右侧固定栏）"
+                      onClick={() => void window.starbridge.setStageViewMode('tabs')}
+                    >
+                      上下分格
+                    </button>
+                  </>
+                )}
                 {isDeck1Ai && (
-                  <button
-                    className={`mini-btn ${stageViewMode === 'split' ? 'accent' : ''}`}
-                    title={
-                      stageViewMode === 'tabs'
-                        ? '豆包 + Gemini 零溢出自适应并排（小屏自动收折右侧边轨）'
-                        : '切回全宽单窗大格并展开右侧栏'
-                    }
-                    onClick={() =>
-                      void window.starbridge.setStageViewMode(stageViewMode === 'tabs' ? 'split' : 'tabs')
-                    }
-                  >
-                    {stageViewMode === 'tabs' ? '并排' : '大格'}
-                  </button>
+                  <>
+                    <button
+                      className="mini-btn"
+                      title="切回宽窗可读焦点流（全部工具 1004×778 满血大窗阅读，告别邮票窗）"
+                      onClick={() => void window.starbridge.setStageViewMode('focus')}
+                    >
+                      宽窗
+                    </button>
+                    <button
+                      className={`mini-btn ${stageViewMode === 'split' ? 'accent' : ''}`}
+                      title={
+                        stageViewMode === 'tabs'
+                          ? '豆包 + Gemini 零溢出自适应并排（小屏自动收折右侧边轨）'
+                          : '切回上下分格大窗并展开右侧栏'
+                      }
+                      onClick={() =>
+                        void window.starbridge.setStageViewMode(stageViewMode === 'tabs' ? 'split' : 'tabs')
+                      }
+                    >
+                      {stageViewMode === 'tabs' ? '并排' : '大格'}
+                    </button>
+                  </>
                 )}
                 {isDeck1Util && (
                   <button
@@ -361,7 +403,7 @@ export const SlotGrid: React.FC = React.memo(() => {
                 {isNative && isPortal && (
                   <button
                     className="mini-btn accent"
-                    title="弹出 1:1 真实原生窗口交互（按 Esc 或 Ctrl+Alt+Z 毫秒缩回自适应视口）"
+                    title="弹出 1:1 真实原生窗口隔离交互（按 Esc / Ctrl+Alt+End 或拖移窗口松手即缩回视口）"
                     onClick={() => void window.starbridge.popoutPortal(slotId as NativeSlotId)}
                   >
                     交互
@@ -405,7 +447,7 @@ export const SlotGrid: React.FC = React.memo(() => {
                 )}
                 <button
                   className="mini-btn"
-                  title={isFocused ? '还原网格 (Ctrl+Alt+Z)' : '放大聚焦格位'}
+                  title={isFocused ? '还原网格 (Ctrl+Alt+End)' : '放大聚焦格位'}
                   onClick={() => {
                     if (isPortal) void window.starbridge.popoutPortal(slotId as NativeSlotId)
                     else void window.starbridge.toggleFocus(slotId)
@@ -457,7 +499,7 @@ export const SlotGrid: React.FC = React.memo(() => {
               <div
                 className="slot-body portal-stage"
                 onClick={() => void window.starbridge.popoutPortal(slotId as NativeSlotId)}
-                title="点击此处弹出 1:1 原生实窗进行交互，按 Esc 或 Ctrl+Alt+Z 缩回视口"
+                title="点击此处弹出 1:1 隔离原生实窗交互，按 Esc / Ctrl+Alt+End 或拖回即可缩回视口"
               >
                 <div className="portal-footer-strip">
                   <span>🎯 点击画面展开实窗交互</span>
@@ -484,7 +526,7 @@ export const SlotGrid: React.FC = React.memo(() => {
                       className="hud-btn primary"
                       onClick={() => void window.starbridge.popoutPortal(null)}
                     >
-                      🧲 缩回自适应视口 (Ctrl+Alt+Z)
+                      🧲 缩回自适应视口 (Ctrl+Alt+End)
                     </button>
                   </>
                 ) : dock?.status === 'free' || dock?.status === 'maximized' ? (
@@ -529,6 +571,71 @@ export const SlotGrid: React.FC = React.memo(() => {
           </section>
         )
       })}
+
+      {/* 方案 α：底部 44px 极简「星桥工具快切带」（1 点 0ms 顶替 1004×778 满血大窗，告别邮票窗） */}
+      {layout.regions.focusDockStrip && (
+        <nav
+          className="focus-dock-strip"
+          aria-label="宽窗焦点工具快切带"
+          style={{
+            left: layout.regions.focusDockStrip.x,
+            top: layout.regions.focusDockStrip.y,
+            width: layout.regions.focusDockStrip.w,
+            height: layout.regions.focusDockStrip.h
+          }}
+        >
+          <div className="focus-dock-tools">
+            {FOCUS_TOOL_SLOTS.map((tid, idx) => {
+              const info = dockMap[tid]
+              const isAct = activeFocusTool === tid
+              const led =
+                info?.status === 'docked' || info?.status === 'hidden' || info?.status === 'portal'
+                  ? 'ok'
+                  : info?.status === 'free' || info?.status === 'maximized' || info?.status === 'overflow'
+                    ? 'warn'
+                    : 'fail'
+              return (
+                <button
+                  key={tid}
+                  className={`focus-tool-pill ${isAct ? 'active' : ''}`}
+                  title={`点击 0ms 切至满血大窗（全局 Alt+Shift+${idx + 1}）`}
+                  onClick={() => void window.starbridge.setFocusTool(tid)}
+                >
+                  <span className={`led ${led}`} />
+                  <span>{FOCUS_TOOL_LABELS[tid]}</span>
+                  <kbd>{idx + 1}</kbd>
+                </button>
+              )
+            })}
+          </div>
+          <div className="focus-dock-modes">
+            <button
+              className="mini-btn accent"
+              title="当前：宽窗可读焦点流（全部工具 1:1 满血原生大窗）"
+              onClick={() => void window.starbridge.setStageViewMode('focus')}
+            >
+              宽窗焦点
+            </button>
+            <button
+              className="mini-btn"
+              title="1 键切至高密度 6 窗总览（豆包+Gemini 并排 + 底部三合一工具舱）"
+              onClick={() => {
+                void window.starbridge.setUtilViewMode('split')
+                void window.starbridge.setStageViewMode('split')
+              }}
+            >
+              6窗总览
+            </button>
+            <button
+              className="mini-btn"
+              title="1 键切至上下双区（上方 AI + 下方工具舱 + 右侧固定栏）"
+              onClick={() => void window.starbridge.setStageViewMode('tabs')}
+            >
+              上下分格
+            </button>
+          </div>
+        </nav>
+      )}
     </>
   )
 })

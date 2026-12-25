@@ -3,6 +3,7 @@ import type {
   BoardEntry,
   CompanionStyle,
   DeckId,
+  FocusToolSlotId,
   FxEvent,
   FxTier,
   LayoutMode,
@@ -13,6 +14,7 @@ import type {
   SlotId,
   StageLayoutPref,
   ThemeId,
+  UtilLayoutPref,
   UtilSlotId
 } from '../shared/types'
 import type { EmbeddedWebSlot } from '../main/webviews'
@@ -21,13 +23,17 @@ export interface BridgeApi {
   getState: () => Promise<ShellState>
   onState: (cb: (state: ShellState) => void) => () => void
   onFx: (cb: (fx: FxEvent) => void) => () => void
+  onCloseOverlays: (cb: () => void) => () => void
   setDeck: (deck: DeckId) => Promise<void>
   setStageSlot: (deck: DeckId, slot: SlotId) => Promise<void>
   setStageViewMode: (mode: StageLayoutPref) => Promise<void>
+  setFocusTool: (slot: FocusToolSlotId) => Promise<void>
   setUtilSlot: (slot: UtilSlotId) => Promise<void>
-  setUtilViewMode: (mode: StageLayoutPref) => Promise<void>
+  setUtilViewMode: (mode: UtilLayoutPref) => Promise<void>
   setSidebarCollapsed: (collapsed: boolean) => Promise<void>
   popoutPortal: (slot: NativeSlotId | null) => Promise<void>
+  moveReturnPill: (dx: number, dy: number, persist?: boolean) => Promise<void>
+  dismissReturnPill: () => Promise<void>
   assembleBridge: (opts?: { launchMissing?: boolean }) => Promise<{
     ok: boolean
     summonedCount: number
@@ -93,13 +99,21 @@ const api: BridgeApi = {
     ipcRenderer.on('bridge:fx', handler)
     return () => ipcRenderer.removeListener('bridge:fx', handler)
   },
+  onCloseOverlays: (cb) => {
+    const handler = (): void => cb()
+    ipcRenderer.on('bridge:close-overlays', handler)
+    return () => ipcRenderer.removeListener('bridge:close-overlays', handler)
+  },
   setDeck: (deck) => ipcRenderer.invoke('bridge:set-deck', deck),
   setStageSlot: (deck, slot) => ipcRenderer.invoke('bridge:set-stage-slot', deck, slot),
   setStageViewMode: (mode) => ipcRenderer.invoke('bridge:set-stage-view-mode', mode),
+  setFocusTool: (slot) => ipcRenderer.invoke('bridge:set-focus-tool', slot),
   setUtilSlot: (slot) => ipcRenderer.invoke('bridge:set-util-slot', slot),
   setUtilViewMode: (mode) => ipcRenderer.invoke('bridge:set-util-view-mode', mode),
   setSidebarCollapsed: (collapsed) => ipcRenderer.invoke('bridge:set-sidebar-collapsed', collapsed),
   popoutPortal: (slot) => ipcRenderer.invoke('bridge:popout-portal', slot),
+  moveReturnPill: (dx, dy, persist) => ipcRenderer.invoke('bridge:move-return-pill', dx, dy, persist),
+  dismissReturnPill: () => ipcRenderer.invoke('bridge:dismiss-return-pill'),
   assembleBridge: (opts) => ipcRenderer.invoke('bridge:assemble-bridge', opts),
   setPreset: (preset) => ipcRenderer.invoke('bridge:set-preset', preset),
   setModeOverride: (mode) => ipcRenderer.invoke('bridge:set-mode-override', mode),

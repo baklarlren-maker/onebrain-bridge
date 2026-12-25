@@ -102,15 +102,37 @@ export function readRadarSettings(rootDir: string): RadarSettings {
 }
 
 export function saveRadarSettings(rootDir: string, next: RadarSettings): RadarSettings {
+  const safeThreshold =
+    typeof next?.escalateThreshold === 'number' && Number.isFinite(next.escalateThreshold)
+      ? Math.min(95, Math.max(20, Math.round(next.escalateThreshold)))
+      : 55
+  const safeMax =
+    typeof next?.maxEscalated === 'number' && Number.isFinite(next.maxEscalated)
+      ? Math.min(20, Math.max(1, Math.round(next.maxEscalated)))
+      : 6
+  const rawKws = Array.isArray(next?.keywords) ? next.keywords : []
+  const cleanedKws = [
+    ...new Set(
+      rawKws
+        .map((k) =>
+          String(k ?? '')
+            .replace(/[\x00-\x1F\x7F]/g, '')
+            .trim()
+            .slice(0, 48)
+        )
+        .filter(Boolean)
+    )
+  ].slice(0, 40)
+  const src = next?.sources && typeof next.sources === 'object' ? next.sources : ({} as RadarSettings['sources'])
   const sanitized: RadarSettings = {
-    keywords: [...new Set(next.keywords.map((k) => k.trim()).filter(Boolean))],
-    escalateThreshold: Math.min(95, Math.max(20, Math.round(next.escalateThreshold))),
-    maxEscalated: Math.min(20, Math.max(1, Math.round(next.maxEscalated))),
+    keywords: cleanedKws,
+    escalateThreshold: safeThreshold,
+    maxEscalated: safeMax,
     sources: {
-      hackerNews: Boolean(next.sources.hackerNews),
-      huggingFaceDailyPapers: Boolean(next.sources.huggingFaceDailyPapers),
-      arxiv: Boolean(next.sources.arxiv),
-      localInsights: Boolean(next.sources.localInsights)
+      hackerNews: Boolean(src.hackerNews ?? true),
+      huggingFaceDailyPapers: Boolean(src.huggingFaceDailyPapers ?? true),
+      arxiv: Boolean(src.arxiv ?? true),
+      localInsights: Boolean(src.localInsights ?? true)
     }
   }
   const localPath = localRadarOverridePath(rootDir)

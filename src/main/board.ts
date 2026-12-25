@@ -56,12 +56,14 @@ export class MessageBoard {
   }
 
   append(input: Omit<BoardEntry, 'id' | 'ts'> & { id?: string; ts?: string }): BoardEntry {
-    const cleanText = String(input.text ?? '').slice(0, 600)
+    // 剥离 NUL 与不可见控制字符（保留换行与制表），防止板载日志污染
+    const stripCtrl = (s: string): string => s.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
+    const cleanText = stripCtrl(String(input.text ?? '')).slice(0, 600)
     const entry: BoardEntry = {
       id: input.id ?? crypto.randomBytes(4).toString('hex'),
       ts: input.ts ?? new Date().toISOString(),
-      from: String(input.from || '舰桥').slice(0, 48),
-      to: String(input.to || '全体').slice(0, 48),
+      from: stripCtrl(String(input.from || '舰桥')).slice(0, 48),
+      to: stripCtrl(String(input.to || '全体')).slice(0, 48),
       ensembleId: input.ensembleId,
       kind: input.kind,
       text: cleanText,

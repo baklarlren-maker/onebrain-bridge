@@ -1,6 +1,7 @@
 // 星桥 · 约束感知响应式布局引擎（纯函数，DIP 坐标，原点 = 外壳内容区左上角）
 import {
   AI_STAGE_SLOTS,
+  FOCUS_TOOL_SLOTS,
   UTIL_SLOTS,
   type DeckId,
   type LayoutInput,
@@ -127,8 +128,9 @@ export function computeLayout(input: LayoutInput): LayoutResult {
     deck,
     preset,
     focus,
-    stageViewMode = 'tabs',
+    stageViewMode = 'focus',
     activeStageSlot,
+    activeFocusTool = 'doubao',
     utilViewMode = 'tabs',
     activeUtilSlot = 'obsidian',
     sidebarCollapsed = false
@@ -172,9 +174,12 @@ export function computeLayout(input: LayoutInput): LayoutResult {
 
   // ---------- 主屏：约束感知宽度分配（右侧栏支持自动/手动收折成磁吸边轨） ----------
   const isDeck1 = mode === 'deck' && preset === 'default' && deck === 1
-  // 小屏(宽 < 1760) 在甲板①切到「豆包+Gemini 并排」时，自动将右侧栏收折为 14px 磁吸边轨，
-  // 从而腾出 512(反重力) + 613(豆包) + 387(Gemini) = 1512 DIP ≤ 1536 DIP 的零重叠完美并排空间！
-  const autoFoldRail = isDeck1 && stageViewMode === 'split' && W < 1760
+  // 小屏(宽 < 1760) 在甲板①的「双AI并排」或「宽窗焦点流显示 GitHub Desktop(972px)」时，自动收折右侧栏为 14px 磁吸边轨，
+  // 从而腾出 1004×778 DIP 主阅读区：豆包/Gemini/Obsidian/飞书/GitHub Desktop 全部 1:1 满血原生无缩略图无邮票窗！
+  const autoFoldRail =
+    isDeck1 &&
+    W < 1760 &&
+    (stageViewMode === 'split' || (stageViewMode === 'focus' && activeFocusTool === 'githubDesktop'))
   const collapsed = mode !== 'dual' && (sidebarCollapsed || autoFoldRail)
 
   let command: Rect
@@ -218,7 +223,18 @@ export function computeLayout(input: LayoutInput): LayoutResult {
 
   // ---------- 主舞台编排 ----------
   if (isDeck1) {
-    // 甲板①专属双区架构：
+    // 方案 α（默认）：Niri/Komorebi 启发「宽窗可读焦点流」—— 右侧整块满血主阅读大窗 + 底部 44px 极简工具快切带，彻底消灭 330×274 邮票窗
+    if (stageViewMode === 'focus') {
+      const stripH = 44
+      const stripGap = 4
+      const mainH = Math.max(260, stage.h - stripH - stripGap)
+      const pickedTool = FOCUS_TOOL_SLOTS.includes(activeFocusTool) ? activeFocusTool : 'doubao'
+      slots[pickedTool] = r(stage.x, stage.y, stage.w, mainH)
+      regions.focusDockStrip = r(stage.x, stage.y + mainH + stripGap, stage.w, stripH)
+      return applyFocus({ slots, regions }, focus, stage, command)
+    }
+
+    // 方案 β / 上下双区架构：
     // 上区 = AI 引擎舱（豆包 / Gemini，保底高度 ≥ 520 DIP 满足 Gemini 491 + 标题栏 26 零纵向溢出）
     // 下区 = 三合一自适应工具舱（Obsidian · GitHub Desktop · 会议转写，支持单窗与三并排自适应）
     const minTopH = Math.min(Math.max(240, stage.h - 210), 520)
@@ -268,7 +284,7 @@ export function computeLayout(input: LayoutInput): LayoutResult {
     const useSingleTabStage =
       mode === 'deck' &&
       preset === 'default' &&
-      stageViewMode === 'tabs' &&
+      stageViewMode !== 'split' &&
       stage.w < 1050 &&
       deck === 2
     if (useSingleTabStage) {

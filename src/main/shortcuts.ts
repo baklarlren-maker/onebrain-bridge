@@ -35,8 +35,10 @@ export function registerBridgeShortcuts(handlers: ShortcutHandlers): ShortcutReg
     bind(`CommandOrControl+Alt+${d}`, () => handlers.onDeck(d))
     bind(`Alt+Shift+${d}`, () => handlers.onStageIndex(d - 1))
   }
+  bind('Alt+Shift+5', () => handlers.onStageIndex(4))
 
-  bind('CommandOrControl+Alt+Z', () => handlers.onRestoreToBridge())
+  // 严禁使用 Ctrl+Alt+Z（被中文 Windows 腾讯 QQ 默认抢占），全面切换至零冲突 Ctrl+Alt+End
+  bind('CommandOrControl+Alt+End', () => handlers.onRestoreToBridge())
   bind('CommandOrControl+Alt+Home', () => handlers.onAssembleBridge())
   bind('CommandOrControl+Alt+Shift+R', () => handlers.onRedockAll())
   bind('CommandOrControl+Alt+Space', () => handlers.onToggleBridgeVisibility())

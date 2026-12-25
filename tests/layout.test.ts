@@ -198,5 +198,29 @@ describe('computeLayout（网格计算与零重叠校验）', () => {
       focus: null
     })
     expect(Object.keys(focusCode.slots).sort()).toEqual(['antigravity2', 'command', 'obsidian'])
+
+    // 方案 α（宽窗可读焦点流）：1536×912 下切到 GitHub Desktop 自动收折边轨，直接给到 ≥972×666 1:1 满血原生大窗！
+    const focusStreamGhd = computeLayout({
+      width: 1536,
+      height: 912,
+      mode: 'deck',
+      role: 'single',
+      deck: 1,
+      preset: 'default',
+      focus: null,
+      stageViewMode: 'focus',
+      activeFocusTool: 'githubDesktop'
+    })
+    expect(focusStreamGhd.regions.sidebarRail).toBeDefined()
+    expect(focusStreamGhd.regions.focusDockStrip).toBeDefined()
+    expect(focusStreamGhd.slots.githubDesktop!.w).toBeGreaterThanOrEqual(972)
+    expect(focusStreamGhd.slots.githubDesktop!.h).toBeGreaterThanOrEqual(700)
+    assertNonOverlappingWithin(
+      [...Object.values(focusStreamGhd.slots), ...Object.values(focusStreamGhd.regions)].filter(
+        (x): x is Rect => Boolean(x)
+      ),
+      1536,
+      912
+    )
   })
 })

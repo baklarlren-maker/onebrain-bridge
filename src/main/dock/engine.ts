@@ -8,6 +8,7 @@ import {
   animateWindowToRect,
   clearWindowOwner,
   dockWindowRect,
+  elevateShellAboveWindows,
   enumTopLevelWindows,
   focusWindow,
   getVisibleFrameRect,
@@ -19,6 +20,7 @@ import {
   isWindowMinimized,
   isWindowValid,
   stackBridgeLayers,
+  wakeWindowPaint,
   type NativeWindowInfo
 } from './win32'
 
@@ -32,6 +34,7 @@ export interface ManagedWindow {
   processName: string
   attach: SlotAttachState
   lastTarget: PhysicalRect | null
+  popoutOrigin?: PhysicalRect | null
   lastScale: number
   dragging: boolean
   minSizeDip?: { w: number; h: number }
@@ -41,6 +44,7 @@ export interface MagnetTickResult {
   magnet: MagnetPreview
   snappedSlot: NativeSlotId | null
   swappedPair: [NativeSlotId, NativeSlotId] | null
+  popoutReturned: NativeSlotId | null
   hasMaximizedApp: boolean
   changed: boolean
 }
@@ -128,6 +132,8 @@ export class DockEngine {
   private portals = new DwmPortalManager()
   private shellHwnds = new Set<number>()
   private hiddenTucked = new Map<number, Set<number>>()
+  private warmedPortalHwnds = new Set<number>()
+  private lastPortalRequests: PortalEntry[] = []
   private lastMouseDown = false
   private lastMagnet: MagnetPreview = { targetSlot: null, draggedSlot: null, kind: null }
 
@@ -271,7 +277,7 @@ export class DockEngine {
         statuses[slot] = {
           status: 'maximized',
           title: managed.title,
-          detail: '原生全屏放大中（按 Ctrl+Alt+Z 或点顶部胶囊缩回星桥）'
+          detail: '原生全屏放大中（按 Ctrl+Alt+End 或点悬浮胶囊缩回星桥）'
         }
         continue
       }
@@ -318,11 +324,11 @@ export class DockEngine {
         Boolean(minDip && (availDipW < minDip.w - 8 || availDipH < minDip.h - 8))
 
       if (slot === popoutSlot && minDip) {
-        // Focus Accordion Pop-out：临时按 ≥ 最小宽高在外壳居中弹起 1:1 完整原生交互窗
-        const popW = Math.min(target.shellRectDip.w - 28, Math.max(availDipW, minDip.w + 24))
-        const popH = Math.min(target.shellRectDip.h - 90, Math.max(availDipH, minDip.h + 24))
+        // Focus Accordion Isolation：临时按 ≥ 最小宽高在外壳居中弹起 1:1 完整原生交互窗
+        const popW = Math.min(target.shellRectDip.w - 36, Math.max(availDipW, minDip.w + 28))
+        const popH = Math.min(target.shellRectDip.h - 96, Math.max(availDipH, minDip.h + 28))
         const popX = target.shellRectDip.x + Math.round((target.shellRectDip.w - popW) / 2)
-        const popY = target.shellRectDip.y + Math.max(42, Math.round((target.shellRectDip.h - popH) / 2))
+        const popY = target.shellRectDip.y + Math.max(40, Math.round((target.shellRectDip.h - popH) / 2))
         const popPhys: PhysicalRect = {
           x: Math.round(popX * target.scale),
           y: Math.round(popY * target.scale),
@@ -330,6 +336,7 @@ export class DockEngine {
           h: Math.round(popH * target.scale)
         }
         managed.attach = 'popout'
+        managed.popoutOrigin = popPhys
         dockWindowRect(managed.hwnd, popPhys, false)
         if (!suppressRaise) {
           ensureShellLayer(target.shellHwnd).popout.push(managed.hwnd)
@@ -339,23 +346,59 @@ export class DockEngine {
           status: 'popout',
           title: managed.title,
           minSize: minDip,
-          detail: '实窗交互展开中（按 Ctrl+Alt+Z 或点击「缩回舱位」返回自适应视口）'
+          detail: '实窗聚焦交互中（按 Ctrl+Alt+End / Esc / 拖回底部格位即可缩回视口）'
         }
         continue
       }
 
       if (needsPortal && minDip) {
-        // 约束感知自适应：原生最小尺寸超出当前格位 -> 将实窗藏于外壳正后方保活 60fps，并用 DWM 硬件等比缩放视口零溢出呈现
-        const hostW = Math.min(target.shellRectDip.w - 16, Math.max(minDip.w + 16, 680))
-        const hostH = Math.min(target.shellRectDip.h - 24, Math.max(minDip.h + 16, 480))
+        // 约束感知自适应：原生最小尺寸超出当前格位 -> 将实窗藏于外壳正后方保活 60fps，并用 DWM 硬件等比缩放视口零溢出呈现。
+        // 关键防白屏优化：若源窗当前宽高已在合法范围且不超出外壳，保留原宽高绝不触发 resize，避免 Chromium 后台重建 GPU 表面变白！
+        const maxHostW = Math.round((target.shellRectDip.w - 16) * target.scale)
+        const maxHostH = Math.round((target.shellRectDip.h - 24) * target.scale)
+        const minHostW = Math.round(minDip.w * target.scale)
+        const minHostH = Math.round(minDip.h * target.scale)
+        const curWin = getWindowRect(managed.hwnd)
+        const curSizeReusable =
+          curWin !== null &&
+          curWin.w >= minHostW &&
+          curWin.h >= minHostH &&
+          curWin.w <= maxHostW &&
+          curWin.h <= maxHostH
+        const hostW = curSizeReusable
+          ? curWin.w
+          : Math.round(Math.min(target.shellRectDip.w - 16, Math.max(minDip.w + 16, 680)) * target.scale)
+        const hostH = curSizeReusable
+          ? curWin.h
+          : Math.round(Math.min(target.shellRectDip.h - 24, Math.max(minDip.h + 16, 480)) * target.scale)
         const tuckPhys: PhysicalRect = {
           x: Math.round((target.shellRectDip.x + 8) * target.scale),
           y: Math.round((target.shellRectDip.y + 12) * target.scale),
-          w: Math.round(hostW * target.scale),
-          h: Math.round(hostH * target.scale)
+          w: hostW,
+          h: hostH
         }
         ensureShellLayer(target.shellHwnd).tucked.push({ hwnd: managed.hwnd, phys: tuckPhys })
         managed.attach = 'portal'
+
+        // 首帧防白屏唤醒：新接入的后台源窗（如刚冷启动的 GitHub Desktop）延迟唤醒一次绘制并刷新 DWM 视口
+        if (!this.warmedPortalHwnds.has(managed.hwnd)) {
+          this.warmedPortalHwnds.add(managed.hwnd)
+          const hWarm = managed.hwnd
+          setTimeout(() => {
+            if (!isWindowValid(hWarm) || isWindowMinimized(hWarm)) return
+            wakeWindowPaint(hWarm)
+            if (this.lastPortalRequests.length > 0) {
+              this.portals.sync(this.lastPortalRequests, false)
+            }
+          }, 950)
+          setTimeout(() => {
+            if (!isWindowValid(hWarm) || isWindowMinimized(hWarm)) return
+            wakeWindowPaint(hWarm)
+            if (this.lastPortalRequests.length > 0) {
+              this.portals.sync(this.lastPortalRequests, false)
+            }
+          }, 2400)
+        }
 
         const insetTop = Math.min(SLOT_HEADER_H, Math.max(0, target.slotRectDip.h - 40))
         const footerH = 22
@@ -401,23 +444,46 @@ export class DockEngine {
       }
     }
 
-    // 确定性三层 Z 序链式编排（每个外壳独立成组，popout 排最前位于视觉最顶）：
+    // 确定性三层 Z 序链式编排（每个外壳独立成组）：
+    // - 模态弹窗/浮层抽屉/演示播放打开（suppressRaise=true）时：外壳升顶，所有实窗无痕压至外壳正后方，彻底根治遮挡弹窗！
+    // - 存在 popout 弹起大窗（如 GitHub Desktop）时：将背后其他原生实窗暂退至外壳后方，仅留 popout 独占干净聚焦层，杜绝四窗叠罗汉！
     for (const [shellHwnd, layer] of layersByShell.entries()) {
       if (suppressRaise) {
-        // 模态弹窗/抽屉打开时：仅把后台 DWM 源窗压在外壳后方，不把实窗抬到外壳弹窗之上
-        stackBridgeLayers(shellHwnd, [], layer.tucked, false)
+        const allBelow = [...layer.popout, ...layer.snapped, ...layer.tucked.map((t) => t.hwnd)]
+        elevateShellAboveWindows(shellHwnd, allBelow)
+      } else if (layer.popout.length > 0) {
+        const isolatedTucked = [
+          ...layer.snapped.map((hwnd) => ({ hwnd })),
+          ...layer.tucked
+        ]
+        stackBridgeLayers(shellHwnd, layer.popout, isolatedTucked, true)
       } else {
-        stackBridgeLayers(shellHwnd, [...layer.popout, ...layer.snapped], layer.tucked, true)
+        stackBridgeLayers(shellHwnd, layer.snapped, layer.tucked, true)
       }
     }
     if (!suppressRaise && popoutFocusHwnd) {
       focusWindow(popoutFocusHwnd)
     }
 
-    // 同步全部 DWM 硬件实时缩放视口（弹窗打开时自动撤下防覆盖）
+    // 同步全部 DWM 硬件实时缩放视口（弹窗或 popout 隔离态自动暂隐防干扰）
+    this.lastPortalRequests = suppressRaise ? [] : portalRequests
     this.portals.sync(portalRequests, suppressRaise)
 
     return statuses
+  }
+
+  /** 返回当前最顶层可见已吸附/弹起实窗 HWND（供一键归位后合法交接前台焦点，杜绝 Windows 11 外壳视觉盖顶） */
+  getTopSnappedHwnd(): number {
+    let fallback = 0
+    for (const m of this.managed.values()) {
+      if (!isWindowValid(m.hwnd) || isWindowMinimized(m.hwnd)) continue
+      if (m.attach === 'popout') return m.hwnd
+      if (m.attach === 'snapped' && m.lastTarget) {
+        if (m.slot === 'command') return m.hwnd
+        if (!fallback) fallback = m.hwnd
+      }
+    }
+    return fallback
   }
 
   /** 隐藏到托盘或最小化时撤下 DWM 缩略图并重置拖拽/磁吸状态，防止后台幽灵吸回 */
@@ -446,6 +512,7 @@ export class DockEngine {
     let nextMagnet: MagnetPreview = { targetSlot: null, draggedSlot: null, kind: null }
     let snappedSlot: NativeSlotId | null = null
     let swappedPair: [NativeSlotId, NativeSlotId] | null = null
+    let popoutReturned: NativeSlotId | null = null
     let hasMaximizedApp = false
     let changed = false
 
@@ -454,8 +521,33 @@ export class DockEngine {
 
     for (const m of [...this.managed.values()]) {
       if (!isWindowValid(m.hwnd) || !m.lastTarget) continue
-      if (m.attach === 'portal' || m.attach === 'popout') continue
+      if (m.attach === 'portal') continue
       if (isWindowMinimized(m.hwnd)) continue
+
+      // 支持 popout 弹起窗（如 GitHub Desktop / 飞书）拖拽磁吸缩回：
+      // 仅当窗口实际被拖离弹起原位 > 18 DIP 再松手才触发吸回，正常点击/滚动/打字绝不误触发！
+      if (m.attach === 'popout') {
+        const maxedPop = isWindowMaximized(m.hwnd)
+        if (maxedPop) {
+          hasMaximizedApp = true
+          continue
+        }
+        const actualPop = getVisibleFrameRect(m.hwnd) ?? getWindowRect(m.hwnd)
+        if (!actualPop) continue
+        const origin = m.popoutOrigin ?? actualPop
+        const movedPop = isDraggedAway(actualPop, origin, m.lastScale, 18)
+        if (mouseDown) {
+          if (movedPop) {
+            m.dragging = true
+            nextMagnet = { targetSlot: m.slot, draggedSlot: m.slot, kind: 'return' }
+          }
+        } else if (justReleased && m.dragging) {
+          m.dragging = false
+          popoutReturned = m.slot
+          changed = true
+        }
+        continue
+      }
 
       const maxed = isWindowMaximized(m.hwnd)
       if (maxed) {
@@ -518,7 +610,7 @@ export class DockEngine {
       changed = true
     }
 
-    return { magnet: nextMagnet, snappedSlot, swappedPair, hasMaximizedApp, changed }
+    return { magnet: nextMagnet, snappedSlot, swappedPair, popoutReturned, hasMaximizedApp, changed }
   }
 
   raiseSnappedVisible(): void {
@@ -584,16 +676,20 @@ export class DockEngine {
 
     let repaired = false
     for (const [shellHwnd, b] of byShell.entries()) {
-      const active = [...b.popout, ...b.snapped]
+      const hasPopout = b.popout.length > 0
+      const active = hasPopout ? b.popout : b.snapped
       if (active.length === 0) continue
       if (isShellAboveAny(shellHwnd, active)) {
         const hidden = this.hiddenTucked.get(shellHwnd)
+        const tuckedList = hasPopout
+          ? [...b.snapped.map((hwnd) => ({ hwnd })), ...b.tucked]
+          : [...b.tucked]
         if (hidden) {
           for (const h of hidden) {
-            if (isWindowValid(h) && !isWindowMinimized(h)) b.tucked.push({ hwnd: h })
+            if (isWindowValid(h) && !isWindowMinimized(h)) tuckedList.push({ hwnd: h })
           }
         }
-        stackBridgeLayers(shellHwnd, active, b.tucked, false)
+        stackBridgeLayers(shellHwnd, active, tuckedList, false)
         repaired = true
       }
     }

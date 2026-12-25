@@ -69,6 +69,9 @@ const SetWindowLongPtrW = user32.func(
 const SendMessageTimeoutWMinMax = user32.func(
   'uintptr_t __stdcall SendMessageTimeoutW(uintptr_t hWnd, uint32_t Msg, uintptr_t wParam, _Inout_ WIN_MINMAXINFO *lParam, uint32_t fuFlags, uint32_t uTimeout, _Out_ uintptr_t *lpdwResult)'
 )
+const RedrawWindow = user32.func(
+  'bool __stdcall RedrawWindow(uintptr_t hWnd, uintptr_t lprcUpdate, uintptr_t hrgnUpdate, uint32_t flags)'
+)
 
 const OpenProcess = kernel32.func(
   'uintptr_t __stdcall OpenProcess(uint32_t dwDesiredAccess, bool bInheritHandle, uint32_t dwProcessId)'
@@ -499,6 +502,32 @@ export function stackBridgeLayers(
       ? tuckWindowBehindShell(tp.hwnd, tuckPrev, tp.phys)
       : keepWindowBehindShell(tp.hwnd, tuckPrev)
     if (ok) tuckPrev = tp.hwnd
+  }
+}
+
+/**
+ * 浮层/抽屉/演示播放器升顶编排（根治原生窗口压死星桥弹窗与侧栏浮层抽屉）：
+ * 将星桥外壳提到顶端，并把所有已吸附/弹起/后台实窗无痕压到外壳正后方（绝不最小化、绝不改尺寸）。
+ */
+export function elevateShellAboveWindows(shellHwnd: number, belowHwnds: number[]): void {
+  if (!isWindowValid(shellHwnd) || IsIconic(shellHwnd)) return
+  raiseWindowNoActivate(shellHwnd)
+  let prev = shellHwnd
+  for (const h of belowHwnds) {
+    if (!isWindowValid(h) || IsIconic(h) || h === shellHwnd) continue
+    const ok = keepWindowBehindShell(h, prev)
+    if (ok) prev = h
+  }
+}
+
+/** 唤醒冷启动后台 Chromium/Electron 源窗的首帧 D3D/GPU 绘制，防止 DWM 视口停留在纯白首帧 */
+export function wakeWindowPaint(hwnd: number): void {
+  if (!isWindowValid(hwnd) || IsIconic(hwnd)) return
+  try {
+    // RDW_INVALIDATE(0x0001) | RDW_UPDATENOW(0x0100) | RDW_ALLCHILDREN(0x0080)
+    RedrawWindow(hwnd, 0, 0, 0x0181)
+  } catch {
+    // ignore
   }
 }
 

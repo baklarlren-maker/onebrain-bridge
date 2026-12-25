@@ -96,16 +96,20 @@ export class LocalBridgeServer {
       const readJson = async <T>(): Promise<T> => {
         const chunks: Buffer[] = []
         let total = 0
+        let tooLarge = false
         for await (const c of req) {
           const buf = Buffer.isBuffer(c) ? c : Buffer.from(c)
           total += buf.length
           if (total > MAX_BODY_BYTES) {
-            const err = new Error('Payload too large')
-            ;(err as Error & { statusCode?: number }).statusCode = 413
-            req.destroy()
-            throw err
+            tooLarge = true
+            continue
           }
           chunks.push(buf)
+        }
+        if (tooLarge) {
+          const err = new Error('Payload too large')
+          ;(err as Error & { statusCode?: number }).statusCode = 413
+          throw err
         }
         const raw = Buffer.concat(chunks).toString('utf-8')
         return (raw ? JSON.parse(raw) : {}) as T

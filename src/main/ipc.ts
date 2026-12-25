@@ -1,31 +1,54 @@
 // IPC 强类型路由层（从 index.ts 解耦全部渲染层调用入口）
 import { BrowserWindow, ipcMain } from 'electron'
-import type {
-  BoardEntry,
-  CompanionStyle,
-  DeckId,
-  FxTier,
-  LayoutMode,
-  NativeSlotId,
-  PresetId,
-  RadarSettings,
-  ShellState,
-  SlotId,
-  StageLayoutPref,
-  ThemeId,
-  UtilSlotId
+import {
+  FOCUS_TOOL_SLOTS,
+  NATIVE_SLOTS,
+  UTIL_SLOTS,
+  type BoardEntry,
+  type CompanionStyle,
+  type DeckId,
+  type FocusToolSlotId,
+  type FxTier,
+  type LayoutMode,
+  type NativeSlotId,
+  type PresetId,
+  type RadarSettings,
+  type ShellState,
+  type SlotId,
+  type StageLayoutPref,
+  type ThemeId,
+  type UtilLayoutPref,
+  type UtilSlotId
 } from '../shared/types'
 import type { EmbeddedWebSlot } from './webviews'
+
+const VALID_DECKS = new Set<number>([1, 2, 3, 4])
+const VALID_STAGE_MODES = new Set<string>(['focus', 'tabs', 'split'])
+const VALID_UTIL_MODES = new Set<string>(['tabs', 'split'])
+const VALID_UTIL_SLOTS = new Set<string>(UTIL_SLOTS)
+const VALID_FOCUS_TOOLS = new Set<string>(FOCUS_TOOL_SLOTS)
+const VALID_NATIVE_SLOTS = new Set<string>(NATIVE_SLOTS)
+const VALID_ALL_SLOTS = new Set<string>([...NATIVE_SLOTS, 'feishuWiki', 'githubHome', 'xList', 'trending', 'radar'])
+const VALID_PRESETS = new Set<string>(['default', 'focus-code', 'meeting'])
+const VALID_MODES = new Set<string>(['auto', 'deck', 'panorama', 'dual'])
+const VALID_THEMES = new Set<string>(['deep-space', 'holo-blueprint', 'mars-outpost'])
+const VALID_FX_TIERS = new Set<string>(['auto', 'high', 'mid', 'low'])
+const VALID_COMPANIONS = new Set<string>(['auto', 'astronaut', 'mech-bot', 'off'])
+const VALID_WEB_SLOTS = new Set<string>(['feishuWiki', 'githubHome', 'xList'])
+const VALID_WIN_ACTIONS = new Set<string>(['minimize', 'maximize', 'close', 'quit'])
 
 export interface BridgeIpcController {
   getState: (sender: Electron.WebContents) => ShellState | null
   setDeck: (deck: DeckId) => void
   setStageSlot: (deck: DeckId, slot: SlotId) => void
   setStageViewMode: (mode: StageLayoutPref) => void
+  setFocusTool: (slot: FocusToolSlotId) => void
   setUtilSlot: (slot: UtilSlotId) => void
-  setUtilViewMode: (mode: StageLayoutPref) => void
+  setUtilViewMode: (mode: UtilLayoutPref) => void
   setSidebarCollapsed: (collapsed: boolean) => void
   popoutPortal: (slot: NativeSlotId | null) => void
+  moveReturnPill: (dx: number, dy: number, persist?: boolean) => void
+  dismissReturnPill: () => void
   assembleBridge: (opts?: { launchMissing?: boolean }) => Promise<{
     ok: boolean
     summonedCount: number
@@ -80,57 +103,170 @@ export interface BridgeIpcController {
 
 export function registerBridgeIpc(ctrl: BridgeIpcController): void {
   ipcMain.handle('bridge:get-state', (e) => ctrl.getState(e.sender))
-  ipcMain.handle('bridge:set-deck', (_e, next: DeckId) => ctrl.setDeck(next))
-  ipcMain.handle('bridge:set-stage-slot', (_e, d: DeckId, slot: SlotId) => ctrl.setStageSlot(d, slot))
-  ipcMain.handle('bridge:set-stage-view-mode', (_e, next: StageLayoutPref) => ctrl.setStageViewMode(next))
-  ipcMain.handle('bridge:set-util-slot', (_e, slot: UtilSlotId) => ctrl.setUtilSlot(slot))
-  ipcMain.handle('bridge:set-util-view-mode', (_e, next: StageLayoutPref) => ctrl.setUtilViewMode(next))
-  ipcMain.handle('bridge:set-sidebar-collapsed', (_e, collapsed: boolean) => ctrl.setSidebarCollapsed(collapsed))
-  ipcMain.handle('bridge:popout-portal', (_e, slot: NativeSlotId | null) => ctrl.popoutPortal(slot))
-  ipcMain.handle('bridge:assemble-bridge', (_e, opts?: { launchMissing?: boolean }) => ctrl.assembleBridge(opts))
-  ipcMain.handle('bridge:set-preset', (_e, next: PresetId) => ctrl.setPreset(next))
-  ipcMain.handle('bridge:set-mode-override', (_e, next: 'auto' | LayoutMode) => ctrl.setModeOverride(next))
-  ipcMain.handle('bridge:toggle-focus', (_e, slot: SlotId | null) => ctrl.toggleFocus(slot))
+  ipcMain.handle('bridge:set-deck', (_e, next: unknown) => {
+    if (typeof next === 'number' && VALID_DECKS.has(next)) ctrl.setDeck(next as DeckId)
+  })
+  ipcMain.handle('bridge:set-stage-slot', (_e, d: unknown, slot: unknown) => {
+    if (typeof d === 'number' && VALID_DECKS.has(d) && typeof slot === 'string' && VALID_ALL_SLOTS.has(slot)) {
+      ctrl.setStageSlot(d as DeckId, slot as SlotId)
+    }
+  })
+  ipcMain.handle('bridge:set-stage-view-mode', (_e, next: unknown) => {
+    if (typeof next === 'string' && VALID_STAGE_MODES.has(next)) ctrl.setStageViewMode(next as StageLayoutPref)
+  })
+  ipcMain.handle('bridge:set-focus-tool', (_e, slot: unknown) => {
+    if (typeof slot === 'string' && VALID_FOCUS_TOOLS.has(slot)) ctrl.setFocusTool(slot as FocusToolSlotId)
+  })
+  ipcMain.handle('bridge:set-util-slot', (_e, slot: unknown) => {
+    if (typeof slot === 'string' && VALID_UTIL_SLOTS.has(slot)) ctrl.setUtilSlot(slot as UtilSlotId)
+  })
+  ipcMain.handle('bridge:set-util-view-mode', (_e, next: unknown) => {
+    if (typeof next === 'string' && VALID_UTIL_MODES.has(next)) ctrl.setUtilViewMode(next as UtilLayoutPref)
+  })
+  ipcMain.handle('bridge:set-sidebar-collapsed', (_e, collapsed: unknown) => {
+    if (typeof collapsed === 'boolean') ctrl.setSidebarCollapsed(collapsed)
+  })
+  ipcMain.handle('bridge:popout-portal', (_e, slot: unknown) => {
+    if (slot === null || (typeof slot === 'string' && VALID_NATIVE_SLOTS.has(slot))) {
+      ctrl.popoutPortal(slot as NativeSlotId | null)
+    }
+  })
+  ipcMain.handle('bridge:move-return-pill', (_e, dx: unknown, dy: unknown, persist?: unknown) => {
+    if (typeof dx === 'number' && Number.isFinite(dx) && typeof dy === 'number' && Number.isFinite(dy)) {
+      ctrl.moveReturnPill(Math.round(dx), Math.round(dy), Boolean(persist))
+    }
+  })
+  ipcMain.handle('bridge:dismiss-return-pill', () => ctrl.dismissReturnPill())
+  ipcMain.handle('bridge:assemble-bridge', (_e, opts?: { launchMissing?: boolean }) =>
+    ctrl.assembleBridge(opts && typeof opts === 'object' ? { launchMissing: Boolean(opts.launchMissing) } : undefined)
+  )
+  ipcMain.handle('bridge:set-preset', (_e, next: unknown) => {
+    if (typeof next === 'string' && VALID_PRESETS.has(next)) ctrl.setPreset(next as PresetId)
+  })
+  ipcMain.handle('bridge:set-mode-override', (_e, next: unknown) => {
+    if (typeof next === 'string' && VALID_MODES.has(next)) ctrl.setModeOverride(next as 'auto' | LayoutMode)
+  })
+  ipcMain.handle('bridge:toggle-focus', (_e, slot: unknown) => {
+    if (slot === null || (typeof slot === 'string' && VALID_ALL_SLOTS.has(slot))) {
+      ctrl.toggleFocus(slot as SlotId | null)
+    }
+  })
   ipcMain.handle('bridge:restore-to-bridge', () => ctrl.restoreToBridge())
-  ipcMain.handle('bridge:swap-mini-slot', (_e, slot: SlotId | null) => ctrl.swapMiniSlot(slot))
+  ipcMain.handle('bridge:swap-mini-slot', (_e, slot: unknown) => {
+    if (slot === null || (typeof slot === 'string' && VALID_ALL_SLOTS.has(slot))) {
+      ctrl.swapMiniSlot(slot as SlotId | null)
+    }
+  })
   ipcMain.handle('bridge:redock-all', () => ctrl.redockAll())
-  ipcMain.handle('bridge:snap-slot-back', (_e, slot: NativeSlotId) => ctrl.snapSlotBack(slot))
-  ipcMain.handle('bridge:focus-slot', (_e, slot: NativeSlotId) => ctrl.focusSlot(slot))
-  ipcMain.handle('bridge:detach-slot', (_e, slot: NativeSlotId) => ctrl.detachSlot(slot))
-  ipcMain.handle('bridge:launch-slot', (_e, slot: NativeSlotId) => ctrl.launchSlot(slot))
-  ipcMain.handle('bridge:dispatch-text', (_e, req) => ctrl.dispatchText(req))
-  ipcMain.handle('bridge:post-board-note', (_e, text: string, to?: string, ensembleId?: string) =>
-    ctrl.postBoardNote(text, to, ensembleId)
-  )
-  ipcMain.handle('bridge:advance-board-status', (_e, id: string) => ctrl.advanceBoardStatus(id))
-  ipcMain.handle('bridge:attach-board-artifact', (_e, id: string, p: string) =>
-    ctrl.attachBoardArtifact(id, p)
-  )
-  ipcMain.handle('bridge:trigger-ensemble', (_e, id: string) => ctrl.triggerEnsemble(id))
-  ipcMain.handle('bridge:open-obsidian', (_e, vaultName: string) => ctrl.openObsidianVault(vaultName))
-  ipcMain.handle('bridge:open-external', (_e, target: string) => ctrl.openExternal(target))
-  ipcMain.handle('bridge:reload-web-slot', (_e, slot: EmbeddedWebSlot) => ctrl.reloadWebSlot(slot))
-  ipcMain.handle('bridge:set-x-list-url', (_e, url: string) => ctrl.setXListUrl(url))
-  ipcMain.handle('bridge:save-radar-settings', (_e, next: RadarSettings) => ctrl.saveRadarSettings(next))
-  ipcMain.handle('bridge:move-repo', (_e, idx: number, dir: 'up' | 'down') => ctrl.moveRepo(idx, dir))
+  ipcMain.handle('bridge:snap-slot-back', (_e, slot: unknown) => {
+    if (typeof slot === 'string' && VALID_NATIVE_SLOTS.has(slot)) return ctrl.snapSlotBack(slot as NativeSlotId)
+    return undefined
+  })
+  ipcMain.handle('bridge:focus-slot', (_e, slot: unknown) => {
+    if (typeof slot === 'string' && VALID_NATIVE_SLOTS.has(slot)) ctrl.focusSlot(slot as NativeSlotId)
+  })
+  ipcMain.handle('bridge:detach-slot', (_e, slot: unknown) => {
+    if (typeof slot === 'string' && VALID_NATIVE_SLOTS.has(slot)) ctrl.detachSlot(slot as NativeSlotId)
+  })
+  ipcMain.handle('bridge:launch-slot', (_e, slot: unknown) => {
+    if (typeof slot === 'string' && VALID_NATIVE_SLOTS.has(slot)) return ctrl.launchSlot(slot as NativeSlotId)
+    return { ok: false, error: '非法格位参数' }
+  })
+  ipcMain.handle('bridge:dispatch-text', (_e, req) => {
+    if (!req || typeof req !== 'object' || !VALID_NATIVE_SLOTS.has(String(req.to))) {
+      return { ok: false, detail: '非法目标引擎参数' }
+    }
+    return ctrl.dispatchText(req)
+  })
+  ipcMain.handle('bridge:post-board-note', (_e, text: unknown, to?: unknown, ensembleId?: unknown) => {
+    if (typeof text === 'string' && text.trim()) {
+      ctrl.postBoardNote(
+        text,
+        typeof to === 'string' ? to : undefined,
+        typeof ensembleId === 'string' ? ensembleId : undefined
+      )
+    }
+  })
+  ipcMain.handle('bridge:advance-board-status', (_e, id: unknown) => {
+    if (typeof id === 'string' && id.trim()) ctrl.advanceBoardStatus(id)
+  })
+  ipcMain.handle('bridge:attach-board-artifact', (_e, id: unknown, p: unknown) => {
+    if (typeof id === 'string' && typeof p === 'string') ctrl.attachBoardArtifact(id, p)
+  })
+  ipcMain.handle('bridge:trigger-ensemble', (_e, id: unknown) => {
+    if (typeof id === 'string' && id.trim()) return ctrl.triggerEnsemble(id)
+    return { ok: false, detail: '非法编队 ID' }
+  })
+  ipcMain.handle('bridge:open-obsidian', (_e, vaultName: unknown) => {
+    if (typeof vaultName === 'string' && vaultName.trim()) return ctrl.openObsidianVault(vaultName.trim())
+    return undefined
+  })
+  ipcMain.handle('bridge:open-external', (_e, target: unknown) => {
+    if (typeof target === 'string') return ctrl.openExternal(target)
+    return undefined
+  })
+  ipcMain.handle('bridge:reload-web-slot', (_e, slot: unknown) => {
+    if (typeof slot === 'string' && VALID_WEB_SLOTS.has(slot)) ctrl.reloadWebSlot(slot as EmbeddedWebSlot)
+  })
+  ipcMain.handle('bridge:set-x-list-url', (_e, url: unknown) => {
+    if (typeof url !== 'string') return
+    const clean = url.trim().slice(0, 500)
+    if (!clean) {
+      ctrl.setXListUrl('')
+      return
+    }
+    try {
+      const parsed = new URL(clean)
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        ctrl.setXListUrl(parsed.toString())
+      }
+    } catch {
+      // 严禁写入 javascript:/file:/畸形 URL
+    }
+  })
+  ipcMain.handle('bridge:save-radar-settings', (_e, next: unknown) => {
+    if (next && typeof next === 'object') return ctrl.saveRadarSettings(next as RadarSettings)
+    return undefined
+  })
+  ipcMain.handle('bridge:move-repo', (_e, idx: unknown, dir: unknown) => {
+    if (typeof idx === 'number' && Number.isInteger(idx) && (dir === 'up' || dir === 'down')) {
+      return ctrl.moveRepo(idx, dir)
+    }
+    return undefined
+  })
   ipcMain.handle('bridge:add-repo-dialog', () => ctrl.addRepoDialog())
-  ipcMain.handle('bridge:remove-repo', (_e, p: string) => ctrl.removeRepo(p))
-  ipcMain.handle('bridge:set-overlay-paused', (e, paused: boolean) => ctrl.setOverlayPaused(e.sender.id, paused))
+  ipcMain.handle('bridge:remove-repo', (_e, p: unknown) => {
+    if (typeof p === 'string' && p.trim()) return ctrl.removeRepo(p)
+    return undefined
+  })
+  ipcMain.handle('bridge:set-overlay-paused', (e, paused: unknown) => ctrl.setOverlayPaused(e.sender.id, Boolean(paused)))
   ipcMain.handle('bridge:refresh-intel', () => ctrl.refreshIntel())
   ipcMain.handle('bridge:refresh-projects', () => ctrl.refreshProjects())
   ipcMain.handle('bridge:reconnect-vpn', () => ctrl.reconnectVpn())
   ipcMain.handle('bridge:refresh-git', () => ctrl.refreshProjects())
-  ipcMain.handle('bridge:open-repo-desktop', (_e, p: string) => ctrl.openRepoInDesktop(p))
+  ipcMain.handle('bridge:open-repo-desktop', (_e, p: unknown) =>
+    typeof p === 'string' ? ctrl.openRepoInDesktop(p) : false
+  )
   ipcMain.handle('bridge:open-minutes', () => ctrl.openMinutes())
-  ipcMain.handle('bridge:set-theme', (_e, next: ThemeId) => ctrl.setTheme(next))
-  ipcMain.handle('bridge:set-fx-tier', (_e, next: 'auto' | FxTier) => ctrl.setFxTier(next))
-  ipcMain.handle('bridge:set-companion-style', (_e, next: CompanionStyle) => ctrl.setCompanionStyle(next))
-  ipcMain.handle('bridge:set-sound', (_e, enabled: boolean) => ctrl.setSound(enabled))
-  ipcMain.handle('bridge:report-low-fps', (_e, low: boolean) => ctrl.reportLowFps(low))
+  ipcMain.handle('bridge:set-theme', (_e, next: unknown) => {
+    if (typeof next === 'string' && VALID_THEMES.has(next)) ctrl.setTheme(next as ThemeId)
+  })
+  ipcMain.handle('bridge:set-fx-tier', (_e, next: unknown) => {
+    if (typeof next === 'string' && VALID_FX_TIERS.has(next)) ctrl.setFxTier(next as 'auto' | FxTier)
+  })
+  ipcMain.handle('bridge:set-companion-style', (_e, next: unknown) => {
+    if (typeof next === 'string' && VALID_COMPANIONS.has(next)) ctrl.setCompanionStyle(next as CompanionStyle)
+  })
+  ipcMain.handle('bridge:set-sound', (_e, enabled: unknown) => {
+    if (typeof enabled === 'boolean') ctrl.setSound(enabled)
+  })
+  ipcMain.handle('bridge:report-low-fps', (_e, low: unknown) => ctrl.reportLowFps(Boolean(low)))
   ipcMain.handle('bridge:clear-noise', () => ctrl.clearNoise())
   ipcMain.handle('bridge:dismiss-boot', () => ctrl.dismissBoot())
   ipcMain.handle('bridge:rerun-boot', () => ctrl.rerunBoot())
-  ipcMain.handle('bridge:window-action', (e, action: 'minimize' | 'maximize' | 'close' | 'quit') =>
-    ctrl.windowAction(BrowserWindow.fromWebContents(e.sender), action)
-  )
+  ipcMain.handle('bridge:window-action', (e, action: unknown) => {
+    if (typeof action === 'string' && VALID_WIN_ACTIONS.has(action)) {
+      ctrl.windowAction(BrowserWindow.fromWebContents(e.sender), action as 'minimize' | 'maximize' | 'close' | 'quit')
+    }
+  })
 }

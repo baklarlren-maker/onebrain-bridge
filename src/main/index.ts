@@ -15,7 +15,7 @@ import { LocalBridgeServer } from './dispatch/bridge'
 import { safePasteToFocusedWindow } from './dispatch/paste'
 import { buildDisplaySignature, type DisplayDescriptor, type PhysicalRect } from './dock/displays'
 import { DockEngine } from './dock/engine'
-import { getWindowState, hwndFromBuffer, restoreWindowRaw } from './dock/win32'
+import { focusWindow, getWindowState, hwndFromBuffer, restoreWindowRaw } from './dock/win32'
 import { loadEnsembles } from './ensembles'
 import { openRepoInGitHubDesktop, scanAllRepos } from './git/status'
 import { fetchAllIntel, readRadarSettings, saveRadarSettings } from './intel/fetcher'
@@ -29,6 +29,7 @@ import { connectPreferredVpn, getVpnStatus } from './vpn/clash'
 import { WebViewManager } from './webviews'
 import { computeLayout, DECK_SLOTS, pickMode } from '../shared/layout'
 import {
+  FOCUS_TOOL_SLOTS,
   NATIVE_SLOTS,
   SLOT_LABELS,
   type BoardEntry,
@@ -38,6 +39,7 @@ import {
   type DockInfo,
   type EffectiveCompanion,
   type EnsembleDef,
+  type FocusToolSlotId,
   type FxEvent,
   type FxTier,
   type IntelBundle,
@@ -56,6 +58,7 @@ import {
   type SlotId,
   type StageLayoutPref,
   type ThemeId,
+  type UtilLayoutPref,
   type UtilSlotId,
   type VpnState
 } from '../shared/types'
@@ -85,11 +88,14 @@ let deck: DeckId = 1
 let preset: PresetId = 'default'
 let focus: SlotId | null = null
 let popoutSlot: NativeSlotId | null = null
-let stageViewMode: StageLayoutPref = 'tabs'
+let stageViewMode: StageLayoutPref = 'focus'
 let activeStageSlot: Partial<Record<DeckId, SlotId>> = { 1: 'doubao', 2: 'feishuWiki' }
-let utilViewMode: StageLayoutPref = 'tabs'
+let activeFocusTool: FocusToolSlotId = 'doubao'
+let utilViewMode: UtilLayoutPref = 'tabs'
 let activeUtilSlot: UtilSlotId = 'obsidian'
 let sidebarCollapsed = false
+let pillPos: { x: number; y: number } | null = null
+let pillDismissed = false
 let miniSlot: SlotId | null = null
 let magnet: MagnetPreview = { targetSlot: null, draggedSlot: null, kind: null }
 let hasMaximizedApp = false
@@ -219,6 +225,7 @@ function getShellState(shellInst: ShellInstance): ShellState {
     popoutSlot,
     stageViewMode,
     activeStageSlot,
+    activeFocusTool,
     utilViewMode,
     activeUtilSlot,
     sidebarCollapsed,
@@ -317,6 +324,7 @@ function recomputeLayouts(): void {
       focus,
       stageViewMode,
       activeStageSlot,
+      activeFocusTool,
       utilViewMode,
       activeUtilSlot,
       sidebarCollapsed
@@ -325,20 +333,61 @@ function recomputeLayouts(): void {
   }
 }
 
+const PILL_W = 272
+const PILL_H = 34
+
+function clampPillPos(x: number, y: number): { x: number; y: number } {
+  const wa = screen.getPrimaryDisplay().workArea
+  return {
+    x: Math.max(wa.x + 8, Math.min(wa.x + wa.width - PILL_W - 8, Math.round(x))),
+    y: Math.max(wa.y + 8, Math.min(wa.y + wa.height - PILL_H - 8, Math.round(y)))
+  }
+}
+
+function defaultPillPos(): { x: number; y: number } {
+  // 默认停靠在工作区右下安全空白角（绝不挡住顶部 Chrome 标签栏、软件标题栏和最小化/关闭键）
+  const wa = screen.getPrimaryDisplay().workArea
+  return clampPillPos(wa.x + wa.width - PILL_W - 18, wa.y + wa.height - PILL_H - 14)
+}
+
 function syncReturnPill(): void {
   if (!returnPillWin || returnPillWin.isDestroyed()) return
   const primaryVisible = shells[0] && !shells[0].win.isDestroyed() && shells[0].win.isVisible()
   const shouldShow = booted && Boolean(primaryVisible) && (hasMaximizedApp || focus !== null || popoutSlot !== null)
   if (!shouldShow) {
+    pillDismissed = false
     if (returnPillWin.isVisible()) returnPillWin.hide()
     return
   }
-  const primaryDisp = screen.getPrimaryDisplay()
-  const pillW = 216
-  const pillH = 30
-  const x = Math.round(primaryDisp.workArea.x + (primaryDisp.workArea.width - pillW) / 2)
-  returnPillWin.setBounds({ x, y: primaryDisp.workArea.y + 4, width: pillW, height: pillH }, false)
+  if (pillDismissed) {
+    if (returnPillWin.isVisible()) returnPillWin.hide()
+    return
+  }
+  const pos = pillPos ? clampPillPos(pillPos.x, pillPos.y) : defaultPillPos()
+  returnPillWin.setBounds({ x: pos.x, y: pos.y, width: PILL_W, height: PILL_H }, false)
   if (!returnPillWin.isVisible()) returnPillWin.showInactive()
+}
+
+/** Windows 前景脉冲破顶（focus=false 时仅破顶不抢 Chromium 异步焦点，杜绝归位后外壳晚到盖住实窗） */
+function pulseShellToForeground(win: BrowserWindow, focusShell = true): void {
+  if (win.isDestroyed()) return
+  if (win.isMinimized()) win.restore()
+  win.setAlwaysOnTop(true, 'screen-saver')
+  if (focusShell) {
+    win.show()
+    win.focus()
+  } else {
+    win.showInactive()
+  }
+  win.setAlwaysOnTop(false)
+}
+
+function clearAllModalLocks(): void {
+  pausedSenders.clear()
+  webViews.setOverlayPaused(false)
+  for (const s of shells) {
+    if (!s.win.isDestroyed()) s.win.webContents.send('bridge:close-overlays')
+  }
 }
 
 function syncDocking(options: { force?: boolean } = {}): void {
@@ -431,13 +480,13 @@ function createAuxiliaryWindows(primary: ShellInstance): void {
   loadRendererUrl(fxOverlayWin, '?overlay=1')
 
   returnPillWin = new BrowserWindow({
-    width: 216,
-    height: 30,
+    width: PILL_W,
+    height: PILL_H,
     frame: false,
     transparent: true,
     resizable: false,
-    movable: false,
-    focusable: false,
+    movable: true,
+    focusable: true,
     skipTaskbar: true,
     hasShadow: false,
     alwaysOnTop: true,
@@ -450,6 +499,12 @@ function createAuxiliaryWindows(primary: ShellInstance): void {
     }
   })
   returnPillWin.setAlwaysOnTop(true, 'floating')
+  returnPillWin.on('moved', () => {
+    if (!returnPillWin || returnPillWin.isDestroyed()) return
+    const b = returnPillWin.getBounds()
+    pillPos = clampPillPos(b.x, b.y)
+    persistPrefs()
+  })
   dockEngine.registerShellHwnd(hwndFromBuffer(returnPillWin.getNativeWindowHandle()))
   loadRendererUrl(returnPillWin, '?pill=1')
 }
@@ -468,26 +523,39 @@ function restoreEverythingToBridge(forceRedock = true): void {
   const now = Date.now()
   if (now - lastRestoreAt < 350) return
   lastRestoreAt = now
+  clearAllModalLocks()
   focus = null
   popoutSlot = null
   hasMaximizedApp = false
+  pillDismissed = false
   for (let i = 0; i < shells.length; i++) {
     const s = shells[i]
     if (!s.win.isDestroyed()) {
-      if (s.win.isMinimized()) s.win.restore()
-      s.win.show()
-      if (i === 0) s.win.focus()
+      if (i === 0) pulseShellToForeground(s.win, false)
+      else {
+        if (s.win.isMinimized()) s.win.restore()
+        s.win.showInactive()
+      }
     }
   }
   syncDocking({ force: forceRedock })
+  const topHwnd = dockEngine.getTopSnappedHwnd()
+  if (topHwnd) focusWindow(topHwnd)
+  setTimeout(() => {
+    if (booted && !isModalOpen()) {
+      dockEngine.ensureBridgeZOrder()
+      const h = dockEngine.getTopSnappedHwnd()
+      if (h) focusWindow(h)
+    }
+  }, 150)
   emitFx({ type: 'teleport', label: '已归位星桥' })
 }
 
 /**
  * 一键召唤回并整理归位完整星桥（Summon & Assemble）：
- * 1. 清除一切全屏、聚焦、弹起与脱壳混乱状态，回到完整主甲板形态；
- * 2. 扫描并召回所有已运行工具（含最小化、后台或从桌面单开的应用）吸附回各自自适应格位；
- * 3. 可选补齐未启动的核心工具并在 3 秒后自动吸入。
+ * 1. 清除一切浮层锁、全屏、聚焦、弹起与脱壳混乱状态，回到完整主甲板形态；
+ * 2. 前景脉冲破顶，扫描并召回所有已运行工具（含最小化、后台或从桌面单开的应用）吸附回各自自适应格位；
+ * 3. 将焦点合法交接给顶层实窗，杜绝 Windows 11 外壳遮挡空壳现象；可选补齐未启动工具。
  */
 async function assembleFullBridge(opts: { launchMissing?: boolean } = {}): Promise<{
   ok: boolean
@@ -495,9 +563,11 @@ async function assembleFullBridge(opts: { launchMissing?: boolean } = {}): Promi
   names: string[]
   missingCount: number
 }> {
+  clearAllModalLocks()
   focus = null
   popoutSlot = null
   hasMaximizedApp = false
+  pillDismissed = false
   slotSwapHistory = []
   preset = 'default'
   deck = 1
@@ -515,12 +585,21 @@ async function assembleFullBridge(opts: { launchMissing?: boolean } = {}): Promi
         false
       )
     }
-    s.win.show()
-    if (i === 0) s.win.focus()
+    if (i === 0) pulseShellToForeground(s.win, false)
+    else s.win.showInactive()
   }
 
   emitFx({ type: 'warp', label: '🧲 星桥一键集结归位' })
   syncDocking({ force: true })
+  const topHwnd = dockEngine.getTopSnappedHwnd()
+  if (topHwnd) focusWindow(topHwnd)
+  setTimeout(() => {
+    if (booted && !isModalOpen()) {
+      dockEngine.ensureBridgeZOrder()
+      const h = dockEngine.getTopSnappedHwnd()
+      if (h) focusWindow(h)
+    }
+  }, 150)
 
   const summonedNames: string[] = []
   const missingEntries: Array<{ key: string; entry: LoadedConfig['config']['apps'][string] }> = []
@@ -594,6 +673,7 @@ function createShellWindow(desc: DisplayDescriptor, role: ShellRole): ShellInsta
     focus,
     stageViewMode,
     activeStageSlot,
+    activeFocusTool,
     utilViewMode,
     activeUtilSlot,
     sidebarCollapsed
@@ -655,9 +735,13 @@ function rebuildShellsForDisplays(): void {
   if (saved?.preset) preset = saved.preset
   if (saved?.modeOverride) modeOverride = saved.modeOverride
   if (saved?.stageViewMode) stageViewMode = saved.stageViewMode
+  if (saved?.activeFocusTool) activeFocusTool = saved.activeFocusTool
   if (saved?.utilViewMode) utilViewMode = saved.utilViewMode
   if (saved?.activeUtilSlot) activeUtilSlot = saved.activeUtilSlot
   if (typeof saved?.sidebarCollapsed === 'boolean') sidebarCollapsed = saved.sidebarCollapsed
+  if (saved?.pillPos && Number.isFinite(saved.pillPos.x) && Number.isFinite(saved.pillPos.y)) {
+    pillPos = saved.pillPos
+  }
   if (saved?.theme) theme = saved.theme
   if (saved?.fxTier) fxTier = saved.fxTier
   if (saved?.companionStyle) companionStyle = saved.companionStyle
@@ -699,9 +783,11 @@ function persistPrefs(): void {
       preset,
       modeOverride,
       stageViewMode,
+      activeFocusTool,
       utilViewMode,
       activeUtilSlot,
       sidebarCollapsed,
+      pillPos: pillPos ?? undefined,
       theme,
       fxTier,
       companionStyle,
@@ -737,7 +823,13 @@ async function performDispatch(req: {
       changed = true
       switchedDeck = true
     }
-    if ((targetDeck === 1 || targetDeck === 2) && activeStageSlot[targetDeck] !== req.to) {
+    if (targetDeck === 1 && stageViewMode === 'focus' && FOCUS_TOOL_SLOTS.includes(req.to as FocusToolSlotId)) {
+      if (activeFocusTool !== req.to) {
+        activeFocusTool = req.to as FocusToolSlotId
+        changed = true
+        switchedDeck = true
+      }
+    } else if ((targetDeck === 1 || targetDeck === 2) && activeStageSlot[targetDeck] !== req.to) {
       activeStageSlot = { ...activeStageSlot, [targetDeck]: req.to }
       changed = true
       switchedDeck = true
@@ -879,6 +971,17 @@ function startMagnetWatcher(): void {
       magnet = res.magnet
       hasMaximizedApp = res.hasMaximizedApp
 
+      if (res.popoutReturned) {
+        popoutSlot = null
+        syncDocking({ force: true })
+        emitFx({
+          type: 'teleport',
+          toSlot: res.popoutReturned,
+          label: `🧲 ${SLOT_LABELS[res.popoutReturned]} 已吸回自适应视口`
+        })
+        return
+      }
+
       if (res.swappedPair) {
         const [a, b] = res.swappedPair
         const pair: [NativeSlotId, NativeSlotId] = [a, b]
@@ -913,7 +1016,7 @@ function startMagnetWatcher(): void {
             dockStatuses[appEntry.slot] = {
               status: 'maximized',
               title: m.title,
-              detail: '原生全屏放大中（Ctrl+Alt+Z 或点顶部胶囊缩回星桥）'
+              detail: '原生全屏放大中（按 Ctrl+Alt+End 或点悬浮胶囊缩回星桥）'
             }
           } else if (m.attach === 'snapped' && m.lastTarget) {
             dockStatuses[appEntry.slot] = { status: 'docked', title: m.title }
@@ -1014,11 +1117,12 @@ async function runBootSequence(): Promise<void> {
   booted = true
   webViews.setOverlayPaused(isModalOpen())
   if (!isSmokeMode && shells[0] && !shells[0].win.isDestroyed()) {
-    if (!shells[0].win.isVisible()) shells[0].win.show()
-    shells[0].win.focus()
+    pulseShellToForeground(shells[0].win, false)
   }
   syncDocking({ force: true })
   if (!isSmokeMode) {
+    const topHwnd = dockEngine.getTopSnappedHwnd()
+    if (topHwnd) focusWindow(topHwnd)
     setTimeout(() => {
       if (booted && !isModalOpen()) dockEngine.ensureBridgeZOrder()
     }, 180)
@@ -1156,12 +1260,34 @@ if (!gotLock) {
         stageViewMode = next
         focus = null
         popoutSlot = null
-        // 窄屏切回大格时恢复右侧栏，切到并排时由约束感知布局自动收折磁吸边轨
-        if (next === 'tabs' && (shells[0]?.win.getContentBounds().width ?? 1920) < 1760) {
+        const w = shells[0]?.win.getContentBounds().width ?? 1920
+        // 切到宽窗焦点流或 6 窗并排时按约束自动收折边轨，切到上下分格时恢复右侧固定栏
+        if (next === 'tabs' && w < 1760) {
           sidebarCollapsed = false
+        } else if (next === 'focus' && w < 1760 && activeFocusTool === 'githubDesktop') {
+          sidebarCollapsed = true
         }
         persistPrefs()
         syncDocking({ force: true })
+      },
+      setFocusTool: (slot) => {
+        activeFocusTool = slot
+        deck = 1
+        preset = 'default'
+        stageViewMode = 'focus'
+        focus = null
+        popoutSlot = null
+        emitFx({ type: 'teleport', toSlot: slot, label: `切换主阅读 → ${SLOT_LABELS[slot]}` })
+        persistPrefs()
+        syncDocking({ force: true })
+        dockEngine.focusSlot(slot)
+        // 若目标应用刚从最小化唤醒，160ms 后二次校验 Z 序确保 100% 浮于外壳之上
+        setTimeout(() => {
+          if (booted && !isModalOpen() && stageViewMode === 'focus' && activeFocusTool === slot) {
+            dockEngine.ensureBridgeZOrder()
+            dockEngine.focusSlot(slot)
+          }
+        }, 160)
       },
       setUtilSlot: (slot) => {
         activeUtilSlot = slot
@@ -1183,13 +1309,31 @@ if (!gotLock) {
         if (!collapsed && w < 1760 && mode === 'deck' && deck === 1 && stageViewMode === 'split') {
           stageViewMode = 'tabs'
         }
+        if (!collapsed && w < 1760 && mode === 'deck' && deck === 1 && stageViewMode === 'focus' && activeFocusTool === 'githubDesktop') {
+          activeFocusTool = 'doubao'
+        }
         persistPrefs()
         syncDocking({ force: true })
       },
       popoutPortal: (slot) => {
         popoutSlot = popoutSlot === slot ? null : slot
-        if (popoutSlot) emitFx({ type: 'teleport', toSlot: popoutSlot, label: '展开实窗交互' })
+        pillDismissed = false
+        if (popoutSlot) emitFx({ type: 'teleport', toSlot: popoutSlot, label: '聚焦弹起实窗交互' })
         syncDocking()
+      },
+      moveReturnPill: (dx, dy, persist) => {
+        if (!returnPillWin || returnPillWin.isDestroyed()) return
+        const cur = returnPillWin.getBounds()
+        const next = clampPillPos(cur.x + dx, cur.y + dy)
+        pillPos = next
+        returnPillWin.setBounds({ x: next.x, y: next.y, width: PILL_W, height: PILL_H }, false)
+        if (persist) persistPrefs()
+      },
+      dismissReturnPill: () => {
+        pillDismissed = true
+        if (returnPillWin && !returnPillWin.isDestroyed() && returnPillWin.isVisible()) {
+          returnPillWin.hide()
+        }
       },
       assembleBridge: (opts) => assembleFullBridge(opts),
       setPreset: (next) => {
@@ -1260,7 +1404,26 @@ if (!gotLock) {
         const entry = Object.values(loaded.config.apps).find((a) => a.slot === slot)
         if (!entry) return { ok: false, error: '未找到应用配置' }
         const res = launchSingleApp(entry)
-        if (res.ok) setTimeout(() => syncDocking(), 2500)
+        if (res.ok) {
+          // 渐进式多档位自动吸附探测（适配豆包 10s / 飞书 6s 冷启动；若 4.5s 撞单实例锁未出窗自动补偿拉起一次）
+          const delays = [1500, 3500, 5000, 8000, 11500, 14500]
+          let docked = false
+          let retried = false
+          for (const ms of delays) {
+            setTimeout(() => {
+              if (docked || !booted) return
+              syncDocking({ force: true })
+              const st = dockStatuses[slot]?.status
+              if (st && st !== 'missing') {
+                docked = true
+                emitFx({ type: 'teleport', toSlot: slot, label: `⚡ ${entry.label} 已自动入位` })
+              } else if (ms >= 5000 && !retried) {
+                retried = true
+                launchSingleApp(entry)
+              }
+            }, ms)
+          }
+        }
         return res
       },
       dispatchText: performDispatch,
@@ -1372,6 +1535,7 @@ if (!gotLock) {
         await refreshProjectData()
       },
       setOverlayPaused: (senderId, paused) => {
+        const wasOpen = isModalOpen()
         if (paused) {
           pausedSenders.add(senderId)
           if (focusRaiseTimer) {
@@ -1381,8 +1545,20 @@ if (!gotLock) {
         } else {
           pausedSenders.delete(senderId)
         }
-        webViews.setOverlayPaused(isModalOpen())
+        const nowOpen = isModalOpen()
+        webViews.setOverlayPaused(nowOpen)
+        // 先脉冲升顶外壳越过任意前景原生窗（如飞书/豆包/Gemini），再由 syncDocking 把全部实窗压至壳后，100% 零遮挡！
+        if (!wasOpen && nowOpen && shells[0] && !shells[0].win.isDestroyed()) {
+          pulseShellToForeground(shells[0].win, true)
+        }
         syncDocking()
+        if (!wasOpen && nowOpen && shells[0] && !shells[0].win.isDestroyed()) {
+          setTimeout(() => {
+            if (isModalOpen() && shells[0] && !shells[0].win.isDestroyed()) {
+              pulseShellToForeground(shells[0].win, true)
+            }
+          }, 90)
+        }
       },
       refreshIntel: refreshIntelData,
       refreshProjects: refreshProjectData,
@@ -1476,6 +1652,19 @@ if (!gotLock) {
           syncDocking()
         },
         onStageIndex: (idx) => {
+          if (deck === 1 && stageViewMode === 'focus') {
+            const ft = FOCUS_TOOL_SLOTS[idx]
+            if (!ft) return
+            activeFocusTool = ft
+            preset = 'default'
+            focus = null
+            popoutSlot = null
+            emitFx({ type: 'teleport', toSlot: ft, label: `切换主阅读 → ${SLOT_LABELS[ft]}` })
+            persistPrefs()
+            syncDocking({ force: true })
+            dockEngine.focusSlot(ft)
+            return
+          }
           const targetSlot = DECK_SLOTS[deck]?.[idx]
           if (!targetSlot) return
           activeStageSlot = { ...activeStageSlot, [deck]: targetSlot }

@@ -31,6 +31,7 @@ export const TopTickerBar: React.FC<Props> = React.memo(({ rect }) => {
   const sidebarCollapsed = useBridgeStore((s) => s.state?.sidebarCollapsed ?? false)
   const hasRail = useBridgeStore((s) => Boolean(s.state?.layout.regions.sidebarRail))
   const setSettingsOpen = useBridgeStore((s) => s.setSettingsOpen)
+  const setDemoOpen = useBridgeStore((s) => s.setDemoOpen)
   const flashToast = useBridgeStore((s) => s.flashToast)
 
   const tickerItems = useMemo(() => {
@@ -79,6 +80,7 @@ export const TopTickerBar: React.FC<Props> = React.memo(({ rect }) => {
               <button
                 key={`${it.id}-${idx}`}
                 className="ticker-item"
+                tabIndex={-1}
                 onClick={() => void window.starbridge.openPathExternal(it.url)}
                 title={`${it.title} — ${it.meta ?? ''}`}
               >
@@ -95,6 +97,16 @@ export const TopTickerBar: React.FC<Props> = React.memo(({ rect }) => {
       </div>
 
       <div className="win-controls no-drag">
+        <button
+          className="hud-btn demo-trigger-btn"
+          title="播放类似 Obsidian 关系图谱的星桥全链路生长演示动画（未开外部软件也能完整演示）"
+          onClick={() => {
+            playSfx('click', sound)
+            setDemoOpen(true)
+          }}
+        >
+          ▶ 演示
+        </button>
         <button
           className="hud-btn primary assemble-btn"
           title="一键召唤所有已打开工具并整齐吸附回完整星桥模式 (Ctrl+Alt+Home)"

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef } from 'react'
 import type { DeckId, FxEvent } from '@shared/types'
 import { AstronautCursor } from './components/AstronautCursor'
 import { BootOverlay } from './components/BootOverlay'
+import { BridgeDemoPlayer } from './components/BridgeDemoPlayer'
 import { GitPopover } from './components/GitPopover'
 import { NoiseDrawer } from './components/NoiseDrawer'
 import { RightSidebar } from './components/RightSidebar'
@@ -37,6 +38,9 @@ export default function App(): React.ReactElement {
   const setNoiseOpen = useBridgeStore((s) => s.setNoiseOpen)
   const sidebarDrawerOpen = useBridgeStore((s) => s.sidebarDrawerOpen)
   const setSidebarDrawerOpen = useBridgeStore((s) => s.setSidebarDrawerOpen)
+  const demoOpen = useBridgeStore((s) => s.demoOpen)
+  const setDemoOpen = useBridgeStore((s) => s.setDemoOpen)
+  const closeAllOverlays = useBridgeStore((s) => s.closeAllOverlays)
   const hasSidebarRail = useBridgeStore((s) => Boolean(s.state?.layout.regions.sidebarRail))
   const effectiveSidebarDrawer = sidebarDrawerOpen && hasSidebarRail
 
@@ -57,11 +61,15 @@ export default function App(): React.ReactElement {
       const cur = useBridgeStore.getState().state
       if (cur && cur.role !== 'secondary') playSfx(fx.type, cur.sound)
     })
+    const offCloseOverlays = window.starbridge.onCloseOverlays(() => {
+      closeAllOverlays()
+    })
     return () => {
       offState()
       offFx()
+      offCloseOverlays()
     }
-  }, [setShellState])
+  }, [setShellState, closeAllOverlays])
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
@@ -79,9 +87,9 @@ export default function App(): React.ReactElement {
 
   useEffect(() => {
     void window.starbridge.setOverlayPaused(
-      gitOpen || topoExpanded || settingsOpen || noiseOpen || effectiveSidebarDrawer
+      gitOpen || topoExpanded || settingsOpen || noiseOpen || effectiveSidebarDrawer || demoOpen
     )
-  }, [gitOpen, topoExpanded, settingsOpen, noiseOpen, effectiveSidebarDrawer])
+  }, [gitOpen, topoExpanded, settingsOpen, noiseOpen, effectiveSidebarDrawer, demoOpen])
 
   // HUD 本地快捷键：Esc 逐层退出；仅甲板模式且未在输入框打字时单键 1~4 快速切甲板
   useEffect(() => {
@@ -90,7 +98,8 @@ export default function App(): React.ReactElement {
       const inEditable = Boolean(target?.closest('input, textarea, select, [contenteditable="true"]'))
 
       if (e.key === 'Escape') {
-        if (settingsOpen) setSettingsOpen(false)
+        if (demoOpen) setDemoOpen(false)
+        else if (settingsOpen) setSettingsOpen(false)
         else if (topoExpanded) setTopoExpanded(false)
         else if (sidebarDrawerOpen) setSidebarDrawerOpen(false)
         else if (noiseOpen) setNoiseOpen(false)
@@ -102,6 +111,7 @@ export default function App(): React.ReactElement {
 
       if (
         !inEditable &&
+        !demoOpen &&
         !settingsOpen &&
         !topoExpanded &&
         !sidebarDrawerOpen &&
@@ -120,11 +130,13 @@ export default function App(): React.ReactElement {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [
+    demoOpen,
     settingsOpen,
     topoExpanded,
     sidebarDrawerOpen,
     noiseOpen,
     gitOpen,
+    setDemoOpen,
     setSettingsOpen,
     setTopoExpanded,
     setSidebarDrawerOpen,
@@ -193,6 +205,8 @@ export default function App(): React.ReactElement {
           </div>
         </div>
       )}
+
+      {demoOpen && <BridgeDemoPlayer onClose={() => setDemoOpen(false)} />}
 
       {!booted && <BootOverlay />}
     </div>

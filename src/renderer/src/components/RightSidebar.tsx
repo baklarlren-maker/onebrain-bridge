@@ -26,6 +26,7 @@ export const RightSidebar: React.FC = React.memo(() => {
   const guideTab = useBridgeStore((s) => s.guideTab)
   const setGuideTab = useBridgeStore((s) => s.setGuideTab)
   const setTopoExpanded = useBridgeStore((s) => s.setTopoExpanded)
+  const setDemoOpen = useBridgeStore((s) => s.setDemoOpen)
   const selectedNode = useBridgeStore((s) => s.selectedEnsembleNode)
   const setSelectedNode = useBridgeStore((s) => s.setSelectedEnsembleNode)
   const sidebarDrawerOpen = useBridgeStore((s) => s.sidebarDrawerOpen)
@@ -187,16 +188,26 @@ export const RightSidebar: React.FC = React.memo(() => {
 
                 <div className="drawer-section-title" style={{ marginTop: 6 }}>
                   星桥指挥星图
-                  <button
-                    className="mini-btn"
-                    style={{ marginLeft: 6 }}
-                    onClick={() => {
-                      setSidebarDrawerOpen(false)
-                      setTopoExpanded(true)
-                    }}
-                  >
-                    全屏展开
-                  </button>
+                  <div style={{ display: 'flex', gap: 4 }}>
+                    <button
+                      className="mini-btn accent"
+                      onClick={() => {
+                        setSidebarDrawerOpen(false)
+                        setDemoOpen(true)
+                      }}
+                    >
+                      ▶ 生长演示
+                    </button>
+                    <button
+                      className="mini-btn"
+                      onClick={() => {
+                        setSidebarDrawerOpen(false)
+                        setTopoExpanded(true)
+                      }}
+                    >
+                      全屏展开
+                    </button>
+                  </div>
                 </div>
                 <div style={{ height: 220 }}>
                   <TopologyGraph onJumpDeck={(d) => void window.starbridge.setDeck(d)} />
@@ -523,9 +534,18 @@ export const RightSidebar: React.FC = React.memo(() => {
               </button>
             </div>
             {guideTab === 'topo' && (
-              <button className="mini-btn" onClick={() => setTopoExpanded(true)}>
-                展开
-              </button>
+              <div style={{ display: 'flex', gap: 4 }}>
+                <button
+                  className="mini-btn accent"
+                  title="播放星桥生长演示动画"
+                  onClick={() => setDemoOpen(true)}
+                >
+                  ▶ 演示
+                </button>
+                <button className="mini-btn" onClick={() => setTopoExpanded(true)}>
+                  展开
+                </button>
+              </div>
             )}
           </div>
           <div className="side-content" style={{ overflow: guideTab === 'topo' ? 'hidden' : 'auto' }}>
@@ -547,12 +567,12 @@ export const RightSidebar: React.FC = React.memo(() => {
                     <kbd>1 / 2 / 3 / 4</kbd>
                   </li>
                   <li>
-                    <span>切同甲板内各应用</span>
-                    <kbd>Alt+Shift+1~4</kbd>
+                    <span>宽窗焦点快切 5 大工具</span>
+                    <kbd>Alt+Shift+1~5</kbd>
                   </li>
                   <li>
-                    <span>退出全屏 / 缩回星桥</span>
-                    <kbd>Ctrl+Alt+Z</kbd>
+                    <span>退出全屏 / 缩回星桥（零QQ冲突）</span>
+                    <kbd>Ctrl+Alt+End</kbd>
                   </li>
                   <li>
                     <span>一键隐藏 / 唤回舰桥</span>

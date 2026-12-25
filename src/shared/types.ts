@@ -23,10 +23,19 @@ export type WebSlotId = 'feishuWiki' | 'githubHome' | 'xList' | 'trending' | 'ra
 export type SlotId = NativeSlotId | WebSlotId
 
 export type UtilSlotId = 'obsidian' | 'githubDesktop' | 'feishuMinutes'
+export type FocusToolSlotId = 'doubao' | 'gemini' | 'obsidian' | 'githubDesktop' | 'feishuMinutes'
 export const UTIL_SLOTS: UtilSlotId[] = ['obsidian', 'githubDesktop', 'feishuMinutes']
 export const AI_STAGE_SLOTS: NativeSlotId[] = ['doubao', 'gemini']
+export const FOCUS_TOOL_SLOTS: FocusToolSlotId[] = ['doubao', 'gemini', 'obsidian', 'githubDesktop', 'feishuMinutes']
 
-export type RegionId = 'ticker' | 'status' | 'sidebarProjects' | 'sidebarMini' | 'sidebarGuide' | 'sidebarRail'
+export type RegionId =
+  | 'ticker'
+  | 'status'
+  | 'sidebarProjects'
+  | 'sidebarMini'
+  | 'sidebarGuide'
+  | 'sidebarRail'
+  | 'focusDockStrip'
 
 export type LayoutMode = 'deck' | 'panorama' | 'dual'
 export type ShellRole = 'single' | 'primary' | 'secondary'
@@ -37,7 +46,8 @@ export type ThemeId = 'deep-space' | 'holo-blueprint' | 'mars-outpost'
 export type FxTier = 'high' | 'mid' | 'low'
 export type CompanionStyle = 'auto' | 'astronaut' | 'mech-bot' | 'off'
 export type EffectiveCompanion = 'astronaut' | 'mech-bot' | 'off'
-export type StageLayoutPref = 'tabs' | 'split'
+export type StageLayoutPref = 'focus' | 'tabs' | 'split'
+export type UtilLayoutPref = 'tabs' | 'split'
 
 export interface LayoutInput {
   width: number
@@ -49,7 +59,8 @@ export interface LayoutInput {
   focus: SlotId | null
   stageViewMode?: StageLayoutPref
   activeStageSlot?: Partial<Record<DeckId, SlotId>>
-  utilViewMode?: StageLayoutPref
+  activeFocusTool?: FocusToolSlotId
+  utilViewMode?: UtilLayoutPref
   activeUtilSlot?: UtilSlotId
   sidebarCollapsed?: boolean
 }
@@ -279,7 +290,8 @@ export interface ShellState {
   popoutSlot: NativeSlotId | null
   stageViewMode: StageLayoutPref
   activeStageSlot: Partial<Record<DeckId, SlotId>>
-  utilViewMode: StageLayoutPref
+  activeFocusTool: FocusToolSlotId
+  utilViewMode: UtilLayoutPref
   activeUtilSlot: UtilSlotId
   sidebarCollapsed: boolean
   magnet: MagnetPreview
