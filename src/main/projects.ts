@@ -62,6 +62,32 @@ function extractStageSummary(repoPath: string): { summary?: string; inboxCount?:
     return { summary, inboxCount }
   }
 
+  // 3. 星桥 · OneBrain Bridge：读 package.json 版本与阶段状态
+  const pkgPath = path.join(repoPath, 'package.json')
+  if (fs.existsSync(pkgPath) && fs.existsSync(path.join(repoPath, 'config.example.json'))) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')) as { version?: string }
+      return { summary: `v${pkg.version ?? '0.1.0'} · P1~P3 已落地，零冲突磁吸运行中` }
+    } catch {
+      return { summary: 'P1~P3 全链路已落地' }
+    }
+  }
+
+  // 4. 清清公开资料仓：读 README 摘要
+  const readmePath = path.join(repoPath, 'README.md')
+  if (fs.existsSync(readmePath)) {
+    try {
+      const firstHeading = fs
+        .readFileSync(readmePath, 'utf-8')
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .find((l) => l.startsWith('# '))
+      if (firstHeading) return { summary: firstHeading.replace(/^#\s+/, '').slice(0, 48) }
+    } catch {
+      // ignore
+    }
+  }
+
   return {}
 }
 

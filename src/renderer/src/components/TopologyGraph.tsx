@@ -47,8 +47,10 @@ export const TopologyGraph: React.FC<Props> = ({ state, expanded = false, onJump
       const d = state.dock[slot as keyof typeof state.dock]
       return d?.status === 'docked' || d?.status === 'overflow' || d?.status === 'hidden'
     }
-    const novelCommits = state.projects[0]?.commits.length ?? 0
-    const ipCommits = state.projects[1]?.commits.length ?? 0
+    const novelProj = state.projects.find((p) => p.name.includes('写小说') || p.repoPath.endsWith('写作'))
+    const ipProj = state.projects.find((p) => p.name.includes('清清 IP'))
+    const novelCommits = novelProj?.commits.length ?? 0
+    const ipCommits = ipProj?.commits.length ?? 0
     const intelCount = state.intel.trending.length + state.intel.radar.length
     const boardCount = state.board.length
 
