@@ -1,8 +1,13 @@
-import React, { useState } from 'react'
-import type { RadarSettings, ShellState } from '@shared/types'
+import React, { useEffect, useRef, useState } from 'react'
+import gsap from 'gsap'
+import {
+  COMPANION_LABELS,
+  type CompanionStyle,
+  type RadarSettings
+} from '@shared/types'
+import { useBridgeStore } from '../store/useBridgeStore'
 
 interface Props {
-  state: ShellState
   onClose: () => void
   onToast: (msg: string) => void
 }
@@ -15,13 +20,35 @@ const TOPIC_PACKS: Array<{ label: string; keywords: string[] }> = [
 ]
 
 /**
- * 舰桥配置中心（前端可视化管理：前沿雷达关键词/源开关、X 列表、子项目排序/接入、文件夹改名状态）
+ * 舰桥配置中心（情报雷达关键词/源开关 · X 列表 · 双风格光标伴飞 · 子项目排序与接入 · 零冲突热键一览）
  */
-export const SettingsModal: React.FC<Props> = ({ state, onClose, onToast }) => {
-  const [radar, setRadar] = useState<RadarSettings>(state.radarSettings)
+export const SettingsModal: React.FC<Props> = ({ onClose, onToast }) => {
+  const state = useBridgeStore((s) => s.state)
+  const [radar, setRadar] = useState<RadarSettings>(
+    () =>
+      state?.radarSettings ?? {
+        keywords: [],
+        escalateThreshold: 55,
+        maxEscalated: 6,
+        sources: { hackerNews: true, huggingFaceDailyPapers: true, arxiv: true, localInsights: true }
+      }
+  )
   const [kwInput, setKwInput] = useState('')
-  const [xUrl, setXUrl] = useState(state.webUrls.xList || '')
+  const [xUrl, setXUrl] = useState(() => state?.webUrls.xList || '')
   const [saving, setSaving] = useState(false)
+  const cardRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (state?.effectiveFxTier !== 'low' && cardRef.current) {
+      gsap.fromTo(
+        cardRef.current,
+        { y: 16, scale: 0.97, opacity: 0 },
+        { y: 0, scale: 1, opacity: 1, duration: 0.18, ease: 'power3.out' }
+      )
+    }
+  }, [state?.effectiveFxTier])
+
+  if (!state) return null
 
   const addKeyword = (raw: string): void => {
     const clean = raw.trim()
@@ -53,18 +80,41 @@ export const SettingsModal: React.FC<Props> = ({ state, onClose, onToast }) => {
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card settings-modal" onClick={(e) => e.stopPropagation()}>
+      <div ref={cardRef} className="modal-card settings-modal" onClick={(e) => e.stopPropagation()}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-          <strong style={{ color: 'var(--accent)', fontSize: 14 }}>⚙ 星桥配置中心（情报雷达 · X 列表 · 子项目 · 文件夹）</strong>
+          <strong style={{ color: 'var(--accent)', fontSize: 14 }}>
+            ⚙ 星桥配置中心（伴飞风格 · 情报雷达 · X 列表 · 子项目 · 文件夹）
+          </strong>
           <button className="hud-btn" onClick={onClose}>
             关闭 (Esc)
           </button>
         </div>
 
         <div className="settings-scroll">
-          {/* 1. 前沿科技雷达关键词与降噪阈值 */}
+          {/* 1. 双风格伴飞指针与星际交互 */}
           <section className="settings-section">
-            <div className="settings-title">1. 前沿科技雷达关键词（METR 价值分级呈报）</div>
+            <div className="settings-title">1. 光标伴飞风格（保留 0ms 原生指针，双风格自由切换）</div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {(['auto', 'astronaut', 'mech-bot', 'off'] as CompanionStyle[]).map((style) => (
+                <button
+                  key={style}
+                  className={`hud-btn ${state.companionStyle === style ? 'active' : ''}`}
+                  onClick={() => void window.starbridge.setCompanionStyle(style)}
+                >
+                  {COMPANION_LABELS[style]}
+                </button>
+              ))}
+            </div>
+            <div style={{ fontSize: 10.5, color: 'var(--muted)', lineHeight: 1.45 }}>
+              · <b>🧑‍🚀 宇航员（太空步）</b>：关节分体 EVA 舱外航天服 + 金色反光面罩 + 随鼠标移动步态驱动的低重力太空步，搭配深空星轨环状行星背景。<br />
+              · <b>🤖 战术机器人</b>：悬浮侦察机体 + 随光标转向的光学追踪眼 + 双离子推进器，适配全息蓝图与火星基地。<br />
+              · <b>自动模式</b>：深空舰桥启用太空步宇航员，蓝图/火星自动切为战术机器人。
+            </div>
+          </section>
+
+          {/* 2. 前沿科技雷达关键词与降噪阈值 */}
+          <section className="settings-section">
+            <div className="settings-title">2. 前沿科技雷达关键词（METR 价值分级呈报）</div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginBottom: 6 }}>
               {TOPIC_PACKS.map((p) => (
                 <button
@@ -159,9 +209,9 @@ export const SettingsModal: React.FC<Props> = ({ state, onClose, onToast }) => {
             </div>
           </section>
 
-          {/* 2. X 关注列表 */}
+          {/* 3. X 关注列表 */}
           <section className="settings-section">
-            <div className="settings-title">2. X 关注列表（独立持久会话 + 悬停暂停滚屏）</div>
+            <div className="settings-title">3. X 关注列表（独立持久会话 + 悬停暂停滚屏）</div>
             <div style={{ display: 'flex', gap: 6 }}>
               <input
                 className="hud-input"
@@ -178,11 +228,11 @@ export const SettingsModal: React.FC<Props> = ({ state, onClose, onToast }) => {
             </div>
           </section>
 
-          {/* 3. 子项目顺序与接入 */}
+          {/* 4. 子项目顺序与接入 */}
           <section className="settings-section">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div className="settings-title" style={{ marginBottom: 0 }}>
-                3. 右侧「项目进度」栏顺序与新子项目接入
+                4. 右侧「项目进度」栏顺序与新子项目接入
               </div>
               <button
                 className="hud-btn primary"
@@ -232,14 +282,14 @@ export const SettingsModal: React.FC<Props> = ({ state, onClose, onToast }) => {
             </div>
           </section>
 
-          {/* 4. 文件夹命名与快捷收尾 */}
+          {/* 5. 文件夹命名与托盘说明 */}
           <section className="settings-section">
-            <div className="settings-title">4. 工作台文件夹最终命名状态</div>
+            <div className="settings-title">5. 工作台目录与系统托盘状态</div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
               <div style={{ fontSize: 11, color: state.folderRenamed ? 'var(--ok)' : 'var(--warn)' }}>
                 {state.folderRenamed
                   ? `✓ 已完成最终命名：${state.projectRoot}`
-                  : `当前目录：${state.projectRoot}（退出反重力对该目录占用后，双击 scripts\\改名为星桥文件夹.bat 即可一键更名）`}
+                  : `当前目录：${state.projectRoot}（关闭反重力占用后，双击 scripts\\改名为星桥文件夹.bat 即可更名）`}
               </div>
               {!state.folderRenamed && (
                 <button

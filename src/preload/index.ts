@@ -1,5 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type {
+  BoardEntry,
+  CompanionStyle,
   DeckId,
   FxEvent,
   FxTier,
@@ -35,9 +37,13 @@ export interface BridgeApi {
     to: NativeSlotId
     text: string
     from?: string
-    kind?: 'dispatch' | 'continue' | 'intel' | 'system'
+    ensembleId?: string
+    kind?: BoardEntry['kind']
   }) => Promise<{ ok: boolean; detail?: string }>
-  postBoardNote: (text: string, to?: string) => Promise<void>
+  postBoardNote: (text: string, to?: string, ensembleId?: string) => Promise<void>
+  advanceBoardStatus: (id: string) => Promise<void>
+  attachBoardArtifact: (id: string, artifactPath: string) => Promise<void>
+  triggerEnsemble: (ensembleId: string) => Promise<{ ok: boolean; detail?: string }>
   openObsidianVault: (vaultName: string) => Promise<void>
   openPathExternal: (target: string) => Promise<void>
   reloadWebSlot: (slot: EmbeddedWebSlot) => Promise<void>
@@ -55,11 +61,13 @@ export interface BridgeApi {
   openMinutes: () => Promise<void>
   setTheme: (theme: ThemeId) => Promise<void>
   setFxTier: (tier: 'auto' | FxTier) => Promise<void>
+  setCompanionStyle: (style: CompanionStyle) => Promise<void>
   setSound: (enabled: boolean) => Promise<void>
   reportLowFps: (low: boolean) => Promise<void>
+  clearNoise: () => Promise<void>
   dismissBoot: () => Promise<void>
   rerunBoot: () => Promise<void>
-  windowAction: (action: 'minimize' | 'maximize' | 'close') => Promise<void>
+  windowAction: (action: 'minimize' | 'maximize' | 'close' | 'quit') => Promise<void>
 }
 
 const api: BridgeApi = {
@@ -88,15 +96,18 @@ const api: BridgeApi = {
   detachSlot: (slot) => ipcRenderer.invoke('bridge:detach-slot', slot),
   launchSlot: (slot) => ipcRenderer.invoke('bridge:launch-slot', slot),
   dispatchText: (req) => ipcRenderer.invoke('bridge:dispatch-text', req),
-  postBoardNote: (text, to) => ipcRenderer.invoke('bridge:post-board-note', text, to),
+  postBoardNote: (text, to, ensembleId) => ipcRenderer.invoke('bridge:post-board-note', text, to, ensembleId),
+  advanceBoardStatus: (id) => ipcRenderer.invoke('bridge:advance-board-status', id),
+  attachBoardArtifact: (id, p) => ipcRenderer.invoke('bridge:attach-board-artifact', id, p),
+  triggerEnsemble: (id) => ipcRenderer.invoke('bridge:trigger-ensemble', id),
   openObsidianVault: (vaultName) => ipcRenderer.invoke('bridge:open-obsidian', vaultName),
   openPathExternal: (target) => ipcRenderer.invoke('bridge:open-external', target),
   reloadWebSlot: (slot) => ipcRenderer.invoke('bridge:reload-web-slot', slot),
   setXListUrl: (url) => ipcRenderer.invoke('bridge:set-x-list-url', url),
   saveRadarSettings: (next) => ipcRenderer.invoke('bridge:save-radar-settings', next),
-  moveRepo: (index, dir) => ipcRenderer.invoke('bridge:move-repo', index, dir),
+  moveRepo: (idx, dir) => ipcRenderer.invoke('bridge:move-repo', idx, dir),
   addRepoDialog: () => ipcRenderer.invoke('bridge:add-repo-dialog'),
-  removeRepo: (repoPath) => ipcRenderer.invoke('bridge:remove-repo', repoPath),
+  removeRepo: (p) => ipcRenderer.invoke('bridge:remove-repo', p),
   setOverlayPaused: (paused) => ipcRenderer.invoke('bridge:set-overlay-paused', paused),
   refreshIntel: () => ipcRenderer.invoke('bridge:refresh-intel'),
   refreshProjects: () => ipcRenderer.invoke('bridge:refresh-projects'),
@@ -106,8 +117,10 @@ const api: BridgeApi = {
   openMinutes: () => ipcRenderer.invoke('bridge:open-minutes'),
   setTheme: (theme) => ipcRenderer.invoke('bridge:set-theme', theme),
   setFxTier: (tier) => ipcRenderer.invoke('bridge:set-fx-tier', tier),
+  setCompanionStyle: (style) => ipcRenderer.invoke('bridge:set-companion-style', style),
   setSound: (enabled) => ipcRenderer.invoke('bridge:set-sound', enabled),
   reportLowFps: (low) => ipcRenderer.invoke('bridge:report-low-fps', low),
+  clearNoise: () => ipcRenderer.invoke('bridge:clear-noise'),
   dismissBoot: () => ipcRenderer.invoke('bridge:dismiss-boot'),
   rerunBoot: () => ipcRenderer.invoke('bridge:rerun-boot'),
   windowAction: (action) => ipcRenderer.invoke('bridge:window-action', action)

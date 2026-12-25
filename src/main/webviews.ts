@@ -74,10 +74,17 @@ export class WebViewManager {
       webPreferences: {
         partition: PARTITIONS[slot],
         contextIsolation: true,
-        nodeIntegration: false
+        nodeIntegration: false,
+        sandbox: true
       }
     })
     view.setBackgroundColor('#071022')
+
+    view.webContents.on('will-navigate', (e, target) => {
+      if (!/^https?:\/\//i.test(target)) {
+        e.preventDefault()
+      }
+    })
 
     // 外部弹窗改在默认浏览器打开，避免把外壳顶乱
     view.webContents.setWindowOpenHandler(({ url: target }) => {

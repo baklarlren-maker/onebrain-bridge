@@ -1,18 +1,20 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import type { BoardEntry } from '../shared/types'
+import { BOARD_NEXT_STATUS, type BoardEntry, type BoardStatus } from '../shared/types'
 
 /**
- * 舰桥共享任务留言板（METR Shared Message Board 启发）
- * 以 append-only JSONL 落盘到 .starbridge-state/board.jsonl（不入库），记录所有跨引擎派单、项目推进与系统事件。
+ * METR 启发 · 舰桥共享任务留言板（5 态状态机 + 产物挂载 + 损坏行自愈）
+ * 生命周期：queued(待派发) -> pasted(待确认) -> running(执行中) -> review(待验收) -> done(已结案)
  */
 export class MessageBoard {
   private filePath: string
   private entries: BoardEntry[] = []
   private maxEntries: number
+  private persistedLines = 0
+  public corruptedLinesSkipped = 0
 
-  constructor(rootDir: string, maxEntries = 80) {
+  constructor(rootDir: string, maxEntries = 100) {
     this.filePath = path.join(rootDir, '.starbridge-state', 'board.jsonl')
     this.maxEntries = maxEntries
     this.load()
@@ -26,30 +28,45 @@ export class MessageBoard {
       for (const line of lines) {
         try {
           const item = JSON.parse(line) as BoardEntry
-          if (item?.id) byId.set(item.id, item)
+          if (item?.id && typeof item.text === 'string') {
+            byId.set(item.id, item)
+          } else {
+            this.corruptedLinesSkipped += 1
+          }
         } catch {
-          // 跳过损坏行
+          this.corruptedLinesSkipped += 1
         }
       }
       this.entries = [...byId.values()].slice(-this.maxEntries)
+      this.persistedLines = lines.length
+      if (this.corruptedLinesSkipped > 0 || this.persistedLines > this.maxEntries * 3) {
+        this.compactAtomic()
+      }
     } catch {
       this.entries = []
     }
   }
 
-  list(limit = 30): BoardEntry[] {
+  list(limit = 40): BoardEntry[] {
     return this.entries.slice(-limit).reverse()
   }
 
+  getById(id: string): BoardEntry | undefined {
+    return this.entries.find((e) => e.id === id)
+  }
+
   append(input: Omit<BoardEntry, 'id' | 'ts'> & { id?: string; ts?: string }): BoardEntry {
+    const cleanText = String(input.text ?? '').slice(0, 600)
     const entry: BoardEntry = {
       id: input.id ?? crypto.randomBytes(4).toString('hex'),
       ts: input.ts ?? new Date().toISOString(),
-      from: input.from,
-      to: input.to,
+      from: String(input.from || '舰桥').slice(0, 48),
+      to: String(input.to || '全体').slice(0, 48),
+      ensembleId: input.ensembleId,
       kind: input.kind,
-      text: input.text,
+      text: cleanText,
       status: input.status,
+      artifacts: input.artifacts?.filter(Boolean).slice(0, 6),
       link: input.link
     }
     this.entries.push(entry)
@@ -60,7 +77,7 @@ export class MessageBoard {
     return entry
   }
 
-  updateStatus(id: string, status: BoardEntry['status']): BoardEntry | null {
+  updateStatus(id: string, status: BoardStatus): BoardEntry | null {
     const found = this.entries.find((e) => e.id === id)
     if (!found) return null
     found.status = status
@@ -68,12 +85,54 @@ export class MessageBoard {
     return found
   }
 
+  advanceStatus(id: string): BoardEntry | null {
+    const found = this.entries.find((e) => e.id === id)
+    if (!found) return null
+    const next = BOARD_NEXT_STATUS[found.status] ?? 'done'
+    found.status = next
+    this.persistLine(found)
+    return found
+  }
+
+  attachArtifact(id: string, artifactPath: string): BoardEntry | null {
+    const found = this.entries.find((e) => e.id === id)
+    if (!found || !artifactPath.trim()) return null
+    const existing = found.artifacts ?? []
+    if (!existing.includes(artifactPath.trim())) {
+      found.artifacts = [...existing, artifactPath.trim()].slice(0, 6)
+      this.persistLine(found)
+    }
+    return found
+  }
+
   private persistLine(entry: BoardEntry): void {
     try {
       fs.mkdirSync(path.dirname(this.filePath), { recursive: true })
       fs.appendFileSync(this.filePath, `${JSON.stringify(entry)}\n`, 'utf-8')
+      this.persistedLines += 1
+      if (this.persistedLines > this.maxEntries * 3) {
+        this.compactAtomic()
+      }
     } catch {
       // 忽略落盘错误避免中断主流程
+    }
+  }
+
+  private compactAtomic(): void {
+    try {
+      fs.mkdirSync(path.dirname(this.filePath), { recursive: true })
+      const payload = this.entries.map((e) => JSON.stringify(e)).join('\n') + (this.entries.length ? '\n' : '')
+      const tmp = `${this.filePath}.tmp.${process.pid}.${Date.now()}`
+      fs.writeFileSync(tmp, payload, 'utf-8')
+      try {
+        fs.renameSync(tmp, this.filePath)
+      } catch {
+        fs.writeFileSync(this.filePath, payload, 'utf-8')
+        if (fs.existsSync(tmp)) fs.unlinkSync(tmp)
+      }
+      this.persistedLines = this.entries.length
+    } catch {
+      // ignore compact failure
     }
   }
 }

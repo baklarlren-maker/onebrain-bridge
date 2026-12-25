@@ -5,7 +5,9 @@ import https from 'node:https'
 import net from 'node:net'
 import path from 'node:path'
 import tls from 'node:tls'
+import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
+import { readJsonSafe, writeJsonAtomic } from '../persistence'
 import type { IntelBundle, IntelItem, IntelSourceKind, RadarSettings } from '../../shared/types'
 
 const execFileAsync = promisify(execFile)
@@ -46,37 +48,38 @@ export function loadRadarManifest(rootDir: string): RadarManifest {
   }
 
   const localPath = localRadarOverridePath(rootDir)
-  if (fs.existsSync(localPath)) {
-    try {
-      const ov = JSON.parse(fs.readFileSync(localPath, 'utf-8')) as Partial<RadarSettings>
-      if (Array.isArray(ov.keywords)) base.keywords = ov.keywords
-      if (typeof ov.escalateThreshold === 'number') base.escalateThreshold = ov.escalateThreshold
-      if (typeof ov.maxEscalated === 'number') base.maxEscalated = ov.maxEscalated
-      if (ov.sources) {
-        if (typeof ov.sources.hackerNews === 'boolean') {
-          base.sources.hackerNews = { limit: 8, ...base.sources.hackerNews, enabled: ov.sources.hackerNews }
-        }
-        if (typeof ov.sources.huggingFaceDailyPapers === 'boolean') {
-          base.sources.huggingFaceDailyPapers = {
-            limit: 8,
-            ...base.sources.huggingFaceDailyPapers,
-            enabled: ov.sources.huggingFaceDailyPapers
-          }
-        }
-        if (typeof ov.sources.arxiv === 'boolean') {
-          base.sources.arxiv = {
-            query: 'cat:cs.AI OR cat:cs.CL',
-            limit: 8,
-            ...base.sources.arxiv,
-            enabled: ov.sources.arxiv
-          }
-        }
-        if (typeof ov.sources.localInsights === 'boolean') {
-          base.sources.localInsights = { enabled: ov.sources.localInsights }
+  const safeLocal = readJsonSafe<Partial<RadarSettings> | null>(localPath, null)
+  const ov = safeLocal.value
+  if (ov && typeof ov === 'object') {
+    if (Array.isArray(ov.keywords)) base.keywords = ov.keywords
+    if (typeof ov.escalateThreshold === 'number' && Number.isFinite(ov.escalateThreshold)) {
+      base.escalateThreshold = ov.escalateThreshold
+    }
+    if (typeof ov.maxEscalated === 'number' && Number.isFinite(ov.maxEscalated)) {
+      base.maxEscalated = ov.maxEscalated
+    }
+    if (ov.sources && typeof ov.sources === 'object') {
+      if (typeof ov.sources.hackerNews === 'boolean') {
+        base.sources.hackerNews = { limit: 8, ...base.sources.hackerNews, enabled: ov.sources.hackerNews }
+      }
+      if (typeof ov.sources.huggingFaceDailyPapers === 'boolean') {
+        base.sources.huggingFaceDailyPapers = {
+          limit: 8,
+          ...base.sources.huggingFaceDailyPapers,
+          enabled: ov.sources.huggingFaceDailyPapers
         }
       }
-    } catch {
-      // ignore corrupted override
+      if (typeof ov.sources.arxiv === 'boolean') {
+        base.sources.arxiv = {
+          query: 'cat:cs.AI OR cat:cs.CL',
+          limit: 8,
+          ...base.sources.arxiv,
+          enabled: ov.sources.arxiv
+        }
+      }
+      if (typeof ov.sources.localInsights === 'boolean') {
+        base.sources.localInsights = { enabled: ov.sources.localInsights }
+      }
     }
   }
 
@@ -111,8 +114,7 @@ export function saveRadarSettings(rootDir: string, next: RadarSettings): RadarSe
     }
   }
   const localPath = localRadarOverridePath(rootDir)
-  fs.mkdirSync(path.dirname(localPath), { recursive: true })
-  fs.writeFileSync(localPath, JSON.stringify(sanitized, null, 2), 'utf-8')
+  writeJsonAtomic(localPath, sanitized)
   return sanitized
 }
 
@@ -154,8 +156,25 @@ export function rankAndFilterIntel(
   return scored
 }
 
-/** 检测本机活跃 HTTP 代理（环境变量 / 7890 / 7897），避免直连超时 */
+const MAX_HTTP_BYTES = 2 * 1024 * 1024
+let cachedProxy: { value: { host: string; port: number } | null; checkedAt: number } | null = null
+
+export function sanitizeHttpUrl(raw?: string): string | null {
+  if (!raw || typeof raw !== 'string') return null
+  try {
+    const u = new URL(raw.trim())
+    if (u.protocol === 'http:' || u.protocol === 'https:') return u.toString()
+  } catch {
+    // invalid url
+  }
+  return null
+}
+
+/** 检测本机活跃 HTTP 代理（环境变量 / 7890 / 7897），结果缓存 15s 避免并发重复探活 */
 async function findLocalProxy(): Promise<{ host: string; port: number } | null> {
+  if (cachedProxy && Date.now() - cachedProxy.checkedAt < 15_000) {
+    return cachedProxy.value
+  }
   const candidates: Array<{ host: string; port: number }> = []
   const envUrl = process.env.HTTPS_PROXY || process.env.HTTP_PROXY || ''
   const m = envUrl.match(/https?:\/\/([^:/]+):(\d+)/i)
@@ -174,12 +193,16 @@ async function findLocalProxy(): Promise<{ host: string; port: number } | null> 
       sock.once('connect', () => done(true))
       sock.once('error', () => done(false))
     })
-    if (ok) return c
+    if (ok) {
+      cachedProxy = { value: c, checkedAt: Date.now() }
+      return c
+    }
   }
+  cachedProxy = { value: null, checkedAt: Date.now() }
   return null
 }
 
-/** 通过本地 HTTP CONNECT 代理（或直连）抓取 HTTPS 文本，零外部依赖 */
+/** 通过本地 HTTP CONNECT 代理（或直连）抓取文本，全链路绑定 socket/tls error 防崩 + 2MB 响应上限 */
 export async function fetchText(
   urlStr: string,
   headers: Record<string, string> = {},
@@ -188,13 +211,49 @@ export async function fetchText(
   const u = new URL(urlStr)
   const proxy = await findLocalProxy()
   const mergedHeaders = {
-    'User-Agent': 'OneBrainBridge/0.2 (+https://github.com/baklarlren-maker/onebrain-bridge)',
+    'User-Agent': 'OneBrainBridge/0.4 (+https://github.com/baklarlren-maker/onebrain-bridge)',
     Accept: 'application/json, text/html, application/xml;q=0.9, */*;q=0.8',
     ...headers
   }
 
+  const collectResponse = (
+    resp: http.IncomingMessage,
+    resolve: (v: string) => void,
+    fail: (e: Error) => void
+  ): void => {
+    const chunks: Buffer[] = []
+    let bytes = 0
+    resp.on('data', (c: Buffer) => {
+      bytes += c.length
+      if (bytes > MAX_HTTP_BYTES) {
+        resp.destroy()
+        fail(new Error('Response exceeds 2MB limit'))
+        return
+      }
+      chunks.push(c)
+    })
+    resp.on('error', fail)
+    resp.on('end', () => {
+      if ((resp.statusCode ?? 0) >= 400) fail(new Error(`HTTP ${resp.statusCode}`))
+      else resolve(Buffer.concat(chunks).toString('utf-8'))
+    })
+  }
+
   if (!proxy) {
     return new Promise((resolve, reject) => {
+      let settled = false
+      const doneOk = (v: string): void => {
+        if (!settled) {
+          settled = true
+          resolve(v)
+        }
+      }
+      const fail = (e: Error): void => {
+        if (!settled) {
+          settled = true
+          reject(e)
+        }
+      }
       const mod = u.protocol === 'https:' ? https : http
       const req = mod.request(
         {
@@ -205,22 +264,68 @@ export async function fetchText(
           headers: mergedHeaders,
           timeout: timeoutMs
         },
-        (res) => {
-          const chunks: Buffer[] = []
-          res.on('data', (c: Buffer) => chunks.push(c))
-          res.on('end', () => {
-            if ((res.statusCode ?? 0) >= 400) reject(new Error(`HTTP ${res.statusCode}`))
-            else resolve(Buffer.concat(chunks).toString('utf-8'))
-          })
-        }
+        (res) => collectResponse(res, doneOk, fail)
       )
       req.on('timeout', () => req.destroy(new Error('timeout')))
-      req.on('error', reject)
+      req.on('error', fail)
+      req.end()
+    })
+  }
+
+  if (u.protocol === 'http:') {
+    return new Promise((resolve, reject) => {
+      let settled = false
+      const doneOk = (v: string): void => {
+        if (!settled) {
+          settled = true
+          resolve(v)
+        }
+      }
+      const fail = (e: Error): void => {
+        if (!settled) {
+          settled = true
+          reject(e)
+        }
+      }
+      const req = http.request(
+        {
+          host: proxy.host,
+          port: proxy.port,
+          path: u.toString(),
+          method: 'GET',
+          headers: { ...mergedHeaders, Host: u.host },
+          timeout: timeoutMs
+        },
+        (res) => collectResponse(res, doneOk, fail)
+      )
+      req.on('timeout', () => req.destroy(new Error('timeout')))
+      req.on('error', fail)
       req.end()
     })
   }
 
   return new Promise((resolve, reject) => {
+    let settled = false
+    let rawSock: net.Socket | null = null
+    let tlsSock: tls.TLSSocket | null = null
+    const cleanup = (): void => {
+      if (tlsSock && !tlsSock.destroyed) tlsSock.destroy()
+      if (rawSock && !rawSock.destroyed) rawSock.destroy()
+    }
+    const doneOk = (v: string): void => {
+      if (!settled) {
+        settled = true
+        resolve(v)
+      }
+    }
+    const fail = (e: Error): void => {
+      cleanup()
+      if (!settled) {
+        settled = true
+        reject(e)
+      }
+    }
+
     const port = Number(u.port) || 443
     const connectReq = http.request({
       host: proxy.host,
@@ -230,12 +335,14 @@ export async function fetchText(
       timeout: timeoutMs
     })
     connectReq.on('connect', (res, socket) => {
+      rawSock = socket
+      socket.once('error', fail)
       if (res.statusCode !== 200) {
-        socket.destroy()
-        reject(new Error(`Proxy CONNECT ${res.statusCode}`))
+        fail(new Error(`Proxy CONNECT ${res.statusCode}`))
         return
       }
-      const tlsSock = tls.connect({ socket, servername: u.hostname })
+      tlsSock = tls.connect({ socket, servername: u.hostname })
+      tlsSock.once('error', fail)
       const req = https.request(
         {
           hostname: u.hostname,
@@ -243,24 +350,23 @@ export async function fetchText(
           path: u.pathname + u.search,
           method: 'GET',
           headers: mergedHeaders,
-          createConnection: () => tlsSock,
+          createConnection: () => tlsSock!,
           timeout: timeoutMs
         },
-        (resp) => {
-          const chunks: Buffer[] = []
-          resp.on('data', (c: Buffer) => chunks.push(c))
-          resp.on('end', () => {
-            if ((resp.statusCode ?? 0) >= 400) reject(new Error(`HTTP ${resp.statusCode}`))
-            else resolve(Buffer.concat(chunks).toString('utf-8'))
-          })
-        }
+        (resp) => collectResponse(resp, doneOk, fail)
       )
-      req.on('timeout', () => req.destroy(new Error('timeout')))
-      req.on('error', reject)
+      req.on('timeout', () => {
+        req.destroy()
+        fail(new Error('timeout'))
+      })
+      req.on('error', fail)
       req.end()
     })
-    connectReq.on('timeout', () => connectReq.destroy(new Error('proxy timeout')))
-    connectReq.on('error', reject)
+    connectReq.on('timeout', () => {
+      connectReq.destroy()
+      fail(new Error('proxy timeout'))
+    })
+    connectReq.on('error', fail)
     connectReq.end()
   })
 }
@@ -347,7 +453,7 @@ export function scanLocalInsights(insightRoot: string, fetchedAt: string): Array
               id: `local:${ent.name}`,
               source: 'local-insight',
               title: h1,
-              url: `file:///${full.replace(/\\/g, '/')}`,
+              url: pathToFileURL(full).href,
               summary: firstLine?.slice(0, 120),
               meta: `写作灵感卡 · ${stat.mtime.toISOString().slice(0, 10)}`,
               fetchedAt
@@ -417,18 +523,24 @@ export async function fetchAllIntel(
           stargazers_count: number
         }>
       }
-      const batch = (json.items ?? []).map((repo) => ({
-        item: {
-          id: `gh7:${repo.full_name}`,
-          source: 'github-rising' as IntelSourceKind,
-          title: repo.full_name,
-          url: repo.html_url,
-          summary: repo.description ?? '',
-          meta: `${repo.language ?? 'Repo'} · ★${repo.stargazers_count} (近7天新建)`,
-          fetchedAt
-        },
-        heat: Math.min(35, Math.round(Math.log10(repo.stargazers_count + 10) * 10))
-      }))
+      const batch = (json.items ?? [])
+        .map((repo) => {
+          const safeUrl = sanitizeHttpUrl(repo.html_url)
+          if (!safeUrl) return null
+          return {
+            item: {
+              id: `gh7:${repo.full_name}`,
+              source: 'github-rising' as IntelSourceKind,
+              title: repo.full_name,
+              url: safeUrl,
+              summary: repo.description ?? '',
+              meta: `${repo.language ?? 'Repo'} · ★${repo.stargazers_count} (近7天新建)`,
+              fetchedAt
+            },
+            heat: Math.min(35, Math.round(Math.log10(repo.stargazers_count + 10) * 10))
+          }
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null)
       addBatch(trendingRaw, trendingHeat, batch)
     })().catch((e) => {
       errors.githubRising = `GitHub 飙升 API 失败：${e instanceof Error ? e.message : String(e)}`
@@ -457,7 +569,7 @@ export async function fetchAllIntel(
                 id: `hn:${s.id}`,
                 source: 'hn' as IntelSourceKind,
                 title: s.title,
-                url: s.url || `https://news.ycombinator.com/item?id=${s.id}`,
+                url: sanitizeHttpUrl(s.url) ?? `https://news.ycombinator.com/item?id=${s.id}`,
                 meta: `HN · ▲${s.score ?? 0}`,
                 fetchedAt
               },
@@ -517,13 +629,14 @@ export async function fetchAllIntel(
             const id = ent.match(/<id>([^<]+)<\/id>/)?.[1]?.trim()
             const title = ent.match(/<title>([\s\S]*?)<\/title>/)?.[1]?.replace(/\s+/g, ' ').trim()
             const summary = ent.match(/<summary>([\s\S]*?)<\/summary>/)?.[1]?.replace(/\s+/g, ' ').trim()
-            if (!id || !title) continue
+            const safeUrl = sanitizeHttpUrl(id)
+            if (!safeUrl || !title) continue
             batch.push({
               item: {
-                id: `arxiv:${id.split('/').pop()}`,
+                id: `arxiv:${safeUrl.split('/').pop()}`,
                 source: 'arxiv',
                 title,
-                url: id,
+                url: safeUrl,
                 summary: summary?.slice(0, 120),
                 meta: 'arXiv 最新论文',
                 fetchedAt

@@ -262,24 +262,32 @@ export function clearWindowOwner(hwnd: number): void {
  * GPU 子窗口 `Intermediate D3D Window` 卡在旧尺寸（导致右下大片空白）的 Win32 顽疾。
  * 仅在子窗口与客户区宽高偏差 > 4px 时才同步，正常软件零干预。
  */
-export function syncChromiumD3dChild(hwnd: number): boolean {
-  if (!isWindowValid(hwnd) || IsIconic(hwnd)) return false
+let d3dCollectBuf: number[] | null = null
+const d3dChildEnumCb = koffi.register((child: number | bigint) => {
+  if (d3dCollectBuf) d3dCollectBuf.push(Number(child))
+  return true
+}, koffi.pointer(EnumWindowsProc))
+
+export function getClientSize(hwnd: number): { w: number; h: number } | null {
+  if (!isWindowValid(hwnd) || IsIconic(hwnd)) return null
   const client = { left: 0, top: 0, right: 0, bottom: 0 }
-  if (!GetClientRectRaw(hwnd, client)) return false
-  const cw = client.right - client.left
-  const ch = client.bottom - client.top
-  if (cw < 100 || ch < 100) return false
+  if (!GetClientRectRaw(hwnd, client)) return null
+  return { w: client.right - client.left, h: client.bottom - client.top }
+}
+
+export function syncChromiumD3dChild(hwnd: number): boolean {
+  const sz = getClientSize(hwnd)
+  if (!sz || sz.w < 100 || sz.h < 100) return false
+  const cw = sz.w
+  const ch = sz.h
 
   let fixed = false
   const children: number[] = []
-  const cb = koffi.register((child: number | bigint) => {
-    children.push(Number(child))
-    return true
-  }, koffi.pointer(EnumWindowsProc))
+  d3dCollectBuf = children
   try {
-    EnumChildWindows(hwnd, cb, 0)
+    EnumChildWindows(hwnd, d3dChildEnumCb, 0)
   } finally {
-    koffi.unregister(cb)
+    d3dCollectBuf = null
   }
 
   for (const chHwnd of children) {

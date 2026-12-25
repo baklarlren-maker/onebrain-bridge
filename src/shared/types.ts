@@ -1,4 +1,4 @@
-// 星桥 · 共享类型（主进程 / 渲染层 / 测试共用）
+// 星桥 · OneBrain Bridge v4 共享类型（主进程 / 渲染层 / 测试共用）
 
 export interface Rect {
   x: number
@@ -31,6 +31,9 @@ export type PresetId = 'default' | 'focus-code' | 'meeting'
 
 export type ThemeId = 'deep-space' | 'holo-blueprint' | 'mars-outpost'
 export type FxTier = 'high' | 'mid' | 'low'
+export type CompanionStyle = 'auto' | 'astronaut' | 'mech-bot' | 'off'
+export type EffectiveCompanion = 'astronaut' | 'mech-bot' | 'off'
+export type StageLayoutPref = 'tabs' | 'split'
 
 export interface LayoutInput {
   width: number
@@ -40,8 +43,7 @@ export interface LayoutInput {
   deck: DeckId
   preset: PresetId
   focus: SlotId | null
-  /** 小屏（stage.w < 1050）下原生多窗口甲板（①/②）优先单格大窗切标签，避免超出应用最小宽度 */
-  stageViewMode?: 'tabs' | 'split'
+  stageViewMode?: StageLayoutPref
   activeStageSlot?: Partial<Record<DeckId, SlotId>>
 }
 
@@ -94,6 +96,13 @@ export const THEME_LABELS: Record<ThemeId, string> = {
   'mars-outpost': '火星基地'
 }
 
+export const COMPANION_LABELS: Record<CompanionStyle, string> = {
+  auto: '伴飞:自动',
+  astronaut: '🧑‍🚀 宇航员',
+  'mech-bot': '🤖 机器人',
+  off: '伴飞:关'
+}
+
 export type BootStatus = 'pending' | 'running' | 'ok' | 'warn' | 'fail'
 
 export interface BootItem {
@@ -111,7 +120,11 @@ export interface DockInfo {
   detail?: string
 }
 
-export type StageLayoutPref = 'tabs' | 'split'
+export interface MagnetPreview {
+  targetSlot: SlotId | null
+  draggedSlot: NativeSlotId | null
+  kind: 'return' | 'swap' | null
+}
 
 export interface VpnState {
   status: 'unknown' | 'connecting' | 'ok' | 'fail'
@@ -169,15 +182,58 @@ export interface IntelBundle {
   errors: Record<string, string>
 }
 
+export type BoardStatus = 'queued' | 'pasted' | 'running' | 'review' | 'done'
+
+export const BOARD_STATUS_LABELS: Record<BoardStatus, string> = {
+  queued: '待派发',
+  pasted: '待确认',
+  running: '执行中',
+  review: '待验收',
+  done: '已结案'
+}
+
+export const BOARD_NEXT_STATUS: Record<BoardStatus, BoardStatus> = {
+  queued: 'pasted',
+  pasted: 'running',
+  running: 'review',
+  review: 'done',
+  done: 'done'
+}
+
 export interface BoardEntry {
   id: string
   ts: string
   from: string
   to: string
-  kind: 'dispatch' | 'continue' | 'intel' | 'minutes' | 'system'
+  ensembleId?: string
+  kind: 'dispatch' | 'continue' | 'intel' | 'minutes' | 'review' | 'system'
   text: string
-  status: 'queued' | 'pasted' | 'sent' | 'done'
+  status: BoardStatus
+  artifacts?: string[]
   link?: string
+}
+
+export type EnsembleRole = 'main' | 'specialist' | 'shared'
+
+export interface EnsembleDef {
+  id: string
+  name: string
+  shortLabel: string
+  role: EnsembleRole
+  description: string
+  targetSlot?: NativeSlotId
+  deck?: DeckId
+  action?: 'minutes' | 'radar' | 'm8-review' | 'git-check' | 'dispatch'
+  promptTemplate?: string
+}
+
+export interface NoiseItem {
+  id: string
+  ts: string
+  category: 'intel' | 'boot' | 'shortcut' | 'git' | 'system'
+  title: string
+  detail: string
+  url?: string
 }
 
 export interface RadarSettings {
@@ -214,6 +270,7 @@ export interface ShellState {
   focus: SlotId | null
   stageViewMode: StageLayoutPref
   activeStageSlot: Partial<Record<DeckId, SlotId>>
+  magnet: MagnetPreview
   magnetTarget: SlotId | null
   hasMaximizedApp: boolean
   layout: LayoutResult
@@ -225,10 +282,14 @@ export interface ShellState {
   projects: ProjectCardData[]
   intel: IntelBundle
   board: BoardEntry[]
+  ensembles: EnsembleDef[]
+  noise: NoiseItem[]
   miniSlot: SlotId | null
   theme: ThemeId
   fxTier: 'auto' | FxTier
   effectiveFxTier: FxTier
+  companionStyle: CompanionStyle
+  effectiveCompanion: EffectiveCompanion
   sound: boolean
   onBattery: boolean
   webUrls: { feishuWiki: string; githubHome: string; xList: string }

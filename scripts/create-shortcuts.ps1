@@ -21,17 +21,19 @@ $minutesUrl = $cfg.apps.feishu.minutesUrl
 $stateDir = Join-Path $root ".starbridge-state"
 New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
 $minutesScript = Join-Path $stateDir "open-feishu-minutes.ps1"
+$safeUrl = ($minutesUrl -as [string]).Replace("'", "''")
+$safeFeishu = ($feishuExe -as [string]).Replace("'", "''")
 $minutesContent = @"
 `$ErrorActionPreference = "SilentlyContinue"
-`$url = "$minutesUrl"
-`$feishu = "$feishuExe"
+`$url = '$safeUrl'
+`$feishu = '$safeFeishu'
 if (`$feishu -and (Test-Path `$feishu)) {
   if (-not (Get-Process -Name "Feishu","Lark" -EA SilentlyContinue)) {
     Start-Process -FilePath `$feishu
     Start-Sleep -Milliseconds 1200
   }
 }
-if (`$url -and (`$url -notmatch "<your-tenant>")) {
+if (`$url -and (`$url -match '^https?://') -and (`$url -notmatch "<your-tenant>")) {
   Start-Process `$url
 }
 "@

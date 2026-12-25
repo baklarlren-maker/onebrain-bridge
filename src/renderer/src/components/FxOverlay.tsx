@@ -37,6 +37,7 @@ export const FxOverlay: React.FC = () => {
   const beamsRef = useRef<ActiveBeam[]>([])
   const warpsRef = useRef<ActiveWarp[]>([])
   const portalsRef = useRef<ActivePortal[]>([])
+  const handoffTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [handoff, setHandoff] = useState<{ x: number; y: number; label: string } | null>(null)
 
   useEffect(() => {
@@ -219,12 +220,17 @@ export const FxOverlay: React.FC = () => {
       } else if (fx.type === 'handoff') {
         const p = slotCenter(fx.toSlot ?? 'command')
         setHandoff({ x: p.x, y: Math.max(90, p.y - 36), label: fx.label ?? '任务交接完成' })
-        setTimeout(() => setHandoff(null), 950)
+        if (handoffTimerRef.current) clearTimeout(handoffTimerRef.current)
+        handoffTimerRef.current = setTimeout(() => {
+          handoffTimerRef.current = null
+          setHandoff(null)
+        }, 950)
       }
     })
 
     return () => {
       if (rafId) cancelAnimationFrame(rafId)
+      if (handoffTimerRef.current) clearTimeout(handoffTimerRef.current)
       window.removeEventListener('resize', resize)
       offState()
       offFx()

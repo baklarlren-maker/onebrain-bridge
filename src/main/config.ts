@@ -1,7 +1,8 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { DeckId, LayoutMode, NativeSlotId, PresetId } from '../shared/types'
+import { readJsonSafe, writeJsonAtomic } from './persistence'
+import type { CompanionStyle, DeckId, LayoutMode, NativeSlotId, PresetId, StageLayoutPref } from '../shared/types'
 
 export interface AppEntry {
   label: string
@@ -67,9 +68,10 @@ export interface PersistedLayoutPrefs {
   deck?: DeckId
   preset?: PresetId
   modeOverride?: 'auto' | LayoutMode
-  stageViewMode?: 'tabs' | 'split'
+  stageViewMode?: StageLayoutPref
   theme?: UiConfig['theme']
   fxTier?: UiConfig['fxTier']
+  companionStyle?: CompanionStyle
   sound?: boolean
   xListUrl?: string
 }
@@ -118,9 +120,11 @@ export function loadConfig(rootDir: string, hostname = os.hostname()): LoadedCon
   const examplePath = path.join(rootDir, 'config.example.json')
   const base = JSON.parse(fs.readFileSync(examplePath, 'utf-8')) as BridgeConfig
   const { filePath, isExampleFallback } = resolveConfigFile(rootDir, hostname)
-  const merged = isExampleFallback
-    ? base
-    : deepMerge(base, JSON.parse(fs.readFileSync(filePath, 'utf-8')) as Partial<BridgeConfig>)
+  let merged = base
+  if (!isExampleFallback) {
+    const safe = readJsonSafe<Partial<BridgeConfig>>(filePath, {})
+    merged = deepMerge(base, safe.value)
+  }
 
   // 展开环境变量路径
   const apps: Record<string, AppEntry> = {}
@@ -158,13 +162,8 @@ export function loadDisplayPrefs(
   hostname = os.hostname()
 ): PersistedLayoutPrefs | null {
   const file = stateFilePath(rootDir, hostname)
-  if (!fs.existsSync(file)) return null
-  try {
-    const all = JSON.parse(fs.readFileSync(file, 'utf-8')) as Record<string, PersistedLayoutPrefs>
-    return all[displaySig] ?? null
-  } catch {
-    return null
-  }
+  const safe = readJsonSafe<Record<string, PersistedLayoutPrefs>>(file, {})
+  return safe.value[displaySig] ?? null
 }
 
 export function saveDisplayPrefs(
@@ -174,20 +173,12 @@ export function saveDisplayPrefs(
   hostname = os.hostname()
 ): void {
   const file = stateFilePath(rootDir, hostname)
-  fs.mkdirSync(path.dirname(file), { recursive: true })
-  let all: Record<string, PersistedLayoutPrefs> = {}
-  if (fs.existsSync(file)) {
-    try {
-      all = JSON.parse(fs.readFileSync(file, 'utf-8')) as Record<string, PersistedLayoutPrefs>
-    } catch {
-      all = {}
-    }
-  }
-  all[displaySig] = { ...all[displaySig], ...prefs }
-  fs.writeFileSync(file, JSON.stringify(all, null, 2), 'utf-8')
+  const safe = readJsonSafe<Record<string, PersistedLayoutPrefs>>(file, {})
+  const all = { ...safe.value, [displaySig]: { ...safe.value[displaySig], ...prefs } }
+  writeJsonAtomic(file, all)
 }
 
-/** 将调整后的项目仓库列表写回本机 config.local.<电脑名>.json（不改动公开模板） */
+/** 将调整后的项目仓库列表原子写回本机 config.local.<电脑名>.json（不改动公开模板） */
 export function saveLocalRepos(
   rootDir: string,
   repos: RepoEntry[],
@@ -195,18 +186,12 @@ export function saveLocalRepos(
 ): void {
   const hostPath = path.join(rootDir, `config.local.${hostname}.json`)
   const target = fs.existsSync(hostPath) ? hostPath : path.join(rootDir, 'config.local.json')
-  let cur: Record<string, unknown> = {}
-  if (fs.existsSync(target)) {
-    try {
-      cur = JSON.parse(fs.readFileSync(target, 'utf-8')) as Record<string, unknown>
-    } catch {
-      cur = {}
-    }
-  }
+  const safe = readJsonSafe<Record<string, unknown>>(target, {})
+  const cur: Record<string, unknown> = { ...safe.value }
   const normalized = repos.map((r) => ({
     name: r.name,
     path: path.resolve(r.path).toLowerCase() === path.resolve(rootDir).toLowerCase() ? '.' : r.path
   }))
   cur.repos = normalized
-  fs.writeFileSync(target, JSON.stringify(cur, null, 2), 'utf-8')
+  writeJsonAtomic(target, cur)
 }

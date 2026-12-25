@@ -1,6 +1,7 @@
-// 剪贴板无痕粘贴注入（人工在环 HITL：默认只粘贴到目标输入框，绝不自动按回车发送）
+// 剪贴板无痕粘贴注入（人工在环 HITL：串行互斥锁 + 前景窗口核验 + 绝不自动按回车发送）
 import { clipboard } from 'electron'
 import koffi from 'koffi'
+import { getForegroundHwnd } from '../dock/win32'
 
 const user32 = koffi.load('user32.dll')
 
@@ -45,16 +46,40 @@ function sendCtrlV(): number {
   return Number(SendInput(inputs.length, inputs, koffi.sizeof(INPUT_KBD)))
 }
 
+let pasteMutex: Promise<unknown> = Promise.resolve()
+
 /**
- * 备份用户原剪贴板 -> 写入派单文本 -> 激活目标窗并发送 Ctrl+V -> 还原原剪贴板。
- * 注意：绝不自动按回车，由用户在目标 AI 框中确认后再发。
+ * 串行化安全粘贴：备份原剪贴板 -> 写入派单文本 -> 校验目标前景窗口句柄 -> 发送 Ctrl+V -> 还原原剪贴板。
+ * 注意：绝不自动按回车，由用户在目标 AI 框中确认后再发；前景漂移时中止粘贴防误投。
  */
-export async function safePasteToFocusedWindow(text: string): Promise<{ ok: boolean; sentKeys: number }> {
-  const prevText = await clipboard.readText()
-  await clipboard.writeText(text)
-  await sleep(160)
-  const sentKeys = sendCtrlV()
-  await sleep(240)
-  if (prevText) await clipboard.writeText(prevText)
-  return { ok: sentKeys > 0, sentKeys }
+export function safePasteToFocusedWindow(
+  text: string,
+  expectedHwnd?: number
+): Promise<{ ok: boolean; sentKeys: number; detail?: string }> {
+  const run = async (): Promise<{ ok: boolean; sentKeys: number; detail?: string }> => {
+    const prevText = await clipboard.readText()
+    try {
+      await clipboard.writeText(text)
+      await sleep(180)
+      if (expectedHwnd) {
+        const fg = getForegroundHwnd()
+        if (fg !== expectedHwnd) {
+          return {
+            ok: false,
+            sentKeys: 0,
+            detail: '目标窗口未成功置前，已中止粘贴防止误投其他窗口（请点一次目标框后重试）'
+          }
+        }
+      }
+      const sentKeys = sendCtrlV()
+      await sleep(220)
+      return { ok: sentKeys > 0, sentKeys }
+    } finally {
+      if (prevText) await clipboard.writeText(prevText)
+    }
+  }
+
+  const next = pasteMutex.then(run, run)
+  pasteMutex = next.catch(() => {})
+  return next
 }

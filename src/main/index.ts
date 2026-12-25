@@ -1,6 +1,8 @@
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, powerMonitor, screen, shell } from 'electron'
+import { fileURLToPath } from 'node:url'
+import { app, BrowserWindow, dialog, powerMonitor, screen, shell } from 'electron'
 import { MessageBoard } from './board'
 import {
   loadConfig,
@@ -14,26 +16,37 @@ import { safePasteToFocusedWindow } from './dispatch/paste'
 import { buildDisplaySignature, type DisplayDescriptor, type PhysicalRect } from './dock/displays'
 import { DockEngine } from './dock/engine'
 import { getWindowState, hwndFromBuffer, restoreWindowRaw } from './dock/win32'
+import { loadEnsembles } from './ensembles'
 import { openRepoInGitHubDesktop, scanAllRepos } from './git/status'
 import { fetchAllIntel, readRadarSettings, saveRadarSettings } from './intel/fetcher'
+import { registerBridgeIpc } from './ipc'
 import { ensureAppRunning, launchSingleApp } from './launcher'
 import { discoverObsidianVaults } from './obsidian'
 import { scanAllProjectCards } from './projects'
+import { registerBridgeShortcuts, unregisterBridgeShortcuts } from './shortcuts'
+import { BridgeTray } from './tray'
 import { connectPreferredVpn, getVpnStatus } from './vpn/clash'
-import { WebViewManager, type EmbeddedWebSlot } from './webviews'
+import { WebViewManager } from './webviews'
 import { computeLayout, DECK_SLOTS, pickMode } from '../shared/layout'
 import {
+  NATIVE_SLOTS,
   SLOT_LABELS,
   type BoardEntry,
   type BootItem,
+  type CompanionStyle,
   type DeckId,
   type DockInfo,
+  type EffectiveCompanion,
+  type EnsembleDef,
   type FxEvent,
   type FxTier,
   type IntelBundle,
   type LayoutMode,
   type LayoutResult,
+  type MagnetPreview,
   type NativeSlotId,
+  type NoiseItem,
+  type ObsidianVaultInfo,
   type PresetId,
   type ProjectCardData,
   type RadarSettings,
@@ -57,10 +70,13 @@ interface ShellInstance {
 const dockEngine = new DockEngine()
 const webViews = new WebViewManager()
 const bridgeServer = new LocalBridgeServer()
+const tray = new BridgeTray()
 
 let board: MessageBoard
 let loaded: LoadedConfig
 let projectRoot = process.cwd()
+let ensembles: EnsembleDef[] = []
+let quitting = false
 
 let mode: LayoutMode = 'deck'
 let modeOverride: 'auto' | LayoutMode = 'auto'
@@ -70,13 +86,31 @@ let focus: SlotId | null = null
 let stageViewMode: StageLayoutPref = 'tabs'
 let activeStageSlot: Partial<Record<DeckId, SlotId>> = { 1: 'doubao', 2: 'feishuWiki' }
 let miniSlot: SlotId | null = null
-let magnetTarget: SlotId | null = null
+let magnet: MagnetPreview = { targetSlot: null, draggedSlot: null, kind: null }
 let hasMaximizedApp = false
-let modalOpen = false
+const pausedSenders = new Set<number>()
+const isModalOpen = (): boolean => pausedSenders.size > 0
 let displaySig = ''
+let slotSwapHistory: Array<[NativeSlotId, NativeSlotId]> = []
+let bootRunToken = 0
+let lastRestoreAt = 0
+let cachedRadarSettings: RadarSettings = {
+  keywords: [],
+  escalateThreshold: 55,
+  maxEscalated: 6,
+  sources: { hackerNews: true, huggingFaceDailyPapers: true, arxiv: true, localInsights: true }
+}
+let cachedObsidianVaults: ObsidianVaultInfo[] = []
+let activeTrayCallbacks: {
+  onShowBridge: () => void
+  onRedockAll: () => void
+  onToggleSound: () => void
+  onQuit: () => void
+} | null = null
 
 let theme: ThemeId = 'deep-space'
 let fxTier: 'auto' | FxTier = 'auto'
+let companionStyle: CompanionStyle = 'auto'
 let sound = true
 let onBattery = false
 let lowFpsDetected = false
@@ -90,6 +124,7 @@ let vpnState: VpnState = { status: 'unknown' }
 let repoStatuses: RepoStatus[] = []
 let projectCards: ProjectCardData[] = []
 let intelBundle: IntelBundle = { trending: [], radar: [], errors: {} }
+let noisePool: NoiseItem[] = []
 
 const shells: ShellInstance[] = []
 let fxOverlayWin: BrowserWindow | null = null
@@ -125,6 +160,23 @@ function getEffectiveFxTier(): FxTier {
   return 'high'
 }
 
+function getEffectiveCompanion(): EffectiveCompanion {
+  if (companionStyle !== 'auto') return companionStyle
+  return theme === 'deep-space' ? 'astronaut' : 'mech-bot'
+}
+
+function pushNoise(category: NoiseItem['category'], title: string, detail: string, url?: string): void {
+  const item: NoiseItem = {
+    id: crypto.randomBytes(3).toString('hex'),
+    ts: new Date().toISOString(),
+    category,
+    title,
+    detail,
+    url
+  }
+  noisePool = [item, ...noisePool.filter((x) => x.title !== title)].slice(0, 50)
+}
+
 function getDisplayDescriptors(): DisplayDescriptor[] {
   const primaryId = screen.getPrimaryDisplay().id
   return screen
@@ -140,6 +192,18 @@ function getDisplayDescriptors(): DisplayDescriptor[] {
 }
 
 function getShellState(shellInst: ShellInstance): ShellState {
+  const foldedIntelNoise: NoiseItem[] = [
+    ...intelBundle.trending.filter((x) => !x.escalated).slice(0, 8),
+    ...intelBundle.radar.filter((x) => !x.escalated).slice(0, 10)
+  ].map((it) => ({
+    id: `ni:${it.id}`,
+    ts: it.fetchedAt,
+    category: 'intel',
+    title: it.title,
+    detail: `${it.meta ?? it.source} · 相关性 ${it.score} 分（已降噪折叠）`,
+    url: it.url
+  }))
+
   return {
     mode,
     role: shellInst.role,
@@ -148,7 +212,8 @@ function getShellState(shellInst: ShellInstance): ShellState {
     focus,
     stageViewMode,
     activeStageSlot,
-    magnetTarget,
+    magnet,
+    magnetTarget: magnet.targetSlot,
     hasMaximizedApp,
     layout: shellInst.layout,
     boot: bootItems,
@@ -158,16 +223,20 @@ function getShellState(shellInst: ShellInstance): ShellState {
     repos: repoStatuses,
     projects: projectCards,
     intel: intelBundle,
-    board: board ? board.list(30) : [],
+    board: board ? board.list(40) : [],
+    ensembles,
+    noise: [...noisePool, ...foldedIntelNoise].slice(0, 60),
     miniSlot,
     theme,
     fxTier,
     effectiveFxTier: getEffectiveFxTier(),
+    companionStyle,
+    effectiveCompanion: getEffectiveCompanion(),
     sound,
     onBattery,
     webUrls: loaded.config.web,
-    radarSettings: readRadarSettings(projectRoot),
-    obsidianVaults: discoverObsidianVaults(loaded.config.apps.obsidian?.vaults ?? []),
+    radarSettings: cachedRadarSettings,
+    obsidianVaults: cachedObsidianVaults,
     projectRoot,
     folderRenamed: path.basename(projectRoot).includes('星桥'),
     bridgePort: bridgeServer.getPort() || undefined,
@@ -179,17 +248,17 @@ function getShellState(shellInst: ShellInstance): ShellState {
 
 function broadcastState(): void {
   for (const s of shells) {
-    if (!s.win.isDestroyed()) {
-      s.win.webContents.send('bridge:state', getShellState(s))
-    }
+    if (!s.win.isDestroyed()) s.win.webContents.send('bridge:state', getShellState(s))
   }
   if (fxOverlayWin && !fxOverlayWin.isDestroyed() && shells[0]) {
-    fxOverlayWin.webContents.send('bridge:state', getShellState(shells[0]))
+    fxOverlayWin.webContents.send('bridge:state', {
+      layout: shells[0].layout,
+      theme
+    })
   }
   syncReturnPill()
 }
 
-/** 闲时休眠的 FX 层：仅在特效播放的 0.4~1.1s 期间显窗并渲染，播完立刻隐藏（平时 0% 核显占用） */
 function emitFx(event: Omit<FxEvent, 'id' | 'ts'>): void {
   const fx: FxEvent = { ...event, id: ++fxCounter, ts: Date.now() }
   lastFx = fx
@@ -198,25 +267,37 @@ function emitFx(event: Omit<FxEvent, 'id' | 'ts'>): void {
   }
   if (fxOverlayWin && !fxOverlayWin.isDestroyed() && getEffectiveFxTier() !== 'low') {
     const primary = shells[0]
-    if (primary && !primary.win.isDestroyed() && !primary.win.isMinimized()) {
+    if (primary && !primary.win.isDestroyed() && primary.win.isVisible() && !primary.win.isMinimized()) {
       fxOverlayWin.setBounds(primary.win.getContentBounds(), false)
       if (!fxOverlayWin.isVisible()) fxOverlayWin.showInactive()
       fxOverlayWin.webContents.send('bridge:fx', fx)
       if (fxHideTimer) clearTimeout(fxHideTimer)
-      const keepMs = fx.type === 'handoff' ? 1150 : 750
       fxHideTimer = setTimeout(() => {
         fxHideTimer = null
         if (fxOverlayWin && !fxOverlayWin.isDestroyed()) fxOverlayWin.hide()
-      }, keepMs)
+      }, fx.type === 'handoff' ? 1150 : 750)
     }
   }
+}
+
+function applySlotSwaps(layout: LayoutResult): LayoutResult {
+  if (slotSwapHistory.length === 0) return layout
+  const slots = { ...layout.slots }
+  for (const [a, b] of slotSwapHistory) {
+    if (slots[a] && slots[b]) {
+      const tmp = slots[a]
+      slots[a] = slots[b]
+      slots[b] = tmp
+    }
+  }
+  return { ...layout, slots }
 }
 
 function recomputeLayouts(): void {
   for (const s of shells) {
     if (s.win.isDestroyed()) continue
     const cb = s.win.getContentBounds()
-    s.layout = computeLayout({
+    const base = computeLayout({
       width: cb.width,
       height: cb.height,
       mode,
@@ -227,23 +308,23 @@ function recomputeLayouts(): void {
       stageViewMode,
       activeStageSlot
     })
+    s.layout = applySlotSwaps(base)
   }
 }
 
-/** 仅当有原生窗口被全屏放大、或处于聚焦放大态时，在屏幕顶部居中显示一枚轻量「↩ 缩回星桥」胶囊 */
 function syncReturnPill(): void {
   if (!returnPillWin || returnPillWin.isDestroyed()) return
-  const shouldShow = booted && (hasMaximizedApp || focus !== null)
+  const primaryVisible = shells[0] && !shells[0].win.isDestroyed() && shells[0].win.isVisible()
+  const shouldShow = booted && Boolean(primaryVisible) && (hasMaximizedApp || focus !== null)
   if (!shouldShow) {
     if (returnPillWin.isVisible()) returnPillWin.hide()
     return
   }
   const primaryDisp = screen.getPrimaryDisplay()
-  const pillW = 204
+  const pillW = 216
   const pillH = 30
   const x = Math.round(primaryDisp.workArea.x + (primaryDisp.workArea.width - pillW) / 2)
-  const y = primaryDisp.workArea.y + 4
-  returnPillWin.setBounds({ x, y, width: pillW, height: pillH }, false)
+  returnPillWin.setBounds({ x, y: primaryDisp.workArea.y + 4, width: pillW, height: pillH }, false)
   if (!returnPillWin.isVisible()) returnPillWin.showInactive()
 }
 
@@ -251,7 +332,7 @@ function syncDocking(options: { force?: boolean } = {}): void {
   if (shells.length === 0) return
   recomputeLayouts()
   const activeShells = shells
-    .filter((s) => !s.win.isDestroyed() && !s.win.isMinimized())
+    .filter((s) => !s.win.isDestroyed() && s.win.isVisible() && !s.win.isMinimized())
     .map((s) => {
       const cb = s.win.getContentBounds()
       const disp = screen.getDisplayMatching(cb)
@@ -266,19 +347,18 @@ function syncDocking(options: { force?: boolean } = {}): void {
   if (activeShells.length > 0 && booted) {
     dockStatuses = dockEngine.applyLayout(loaded.config.apps, activeShells, {
       force: options.force,
-      suppressRaise: modalOpen
+      suppressRaise: isModalOpen()
     })
     hasMaximizedApp = Object.values(dockStatuses).some((d) => d?.status === 'maximized')
   }
   webViews.sync(
     loaded.config.web,
     shells.map((s) => ({ win: s.win, layout: s.layout })),
-    booted
+    booted && activeShells.length > 0
   )
   broadcastState()
 }
 
-/** 拖动/缩放外壳后防抖 180ms 再同步，彻底杜绝移动过程中的窗口抖动与跳屏 */
 function scheduleMoveResizeSync(): void {
   recomputeLayouts()
   webViews.sync(
@@ -303,9 +383,10 @@ function loadRendererUrl(win: BrowserWindow, query = ''): void {
   }
 }
 
-function createFxOverlay(primary: ShellInstance): void {
+function createAuxiliaryWindows(primary: ShellInstance): void {
   if (isSmokeMode) return
   if (fxOverlayWin && !fxOverlayWin.isDestroyed()) fxOverlayWin.destroy()
+  if (returnPillWin && !returnPillWin.isDestroyed()) returnPillWin.destroy()
 
   const cb = primary.win.getContentBounds()
   fxOverlayWin = new BrowserWindow({
@@ -321,26 +402,21 @@ function createFxOverlay(primary: ShellInstance): void {
     skipTaskbar: true,
     hasShadow: false,
     alwaysOnTop: true,
-    show: false, // 闲时隐藏，0% GPU 占用！
+    show: false,
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
+      sandbox: true
     }
   })
   fxOverlayWin.setIgnoreMouseEvents(true)
   fxOverlayWin.setAlwaysOnTop(true, 'screen-saver')
   dockEngine.registerShellHwnd(hwndFromBuffer(fxOverlayWin.getNativeWindowHandle()))
   loadRendererUrl(fxOverlayWin, '?overlay=1')
-}
-
-function createReturnPill(): void {
-  if (isSmokeMode) return
-  if (returnPillWin && !returnPillWin.isDestroyed()) returnPillWin.destroy()
 
   returnPillWin = new BrowserWindow({
-    width: 204,
+    width: 216,
     height: 30,
     frame: false,
     transparent: true,
@@ -355,12 +431,45 @@ function createReturnPill(): void {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
+      sandbox: true
     }
   })
   returnPillWin.setAlwaysOnTop(true, 'floating')
   dockEngine.registerShellHwnd(hwndFromBuffer(returnPillWin.getNativeWindowHandle()))
   loadRendererUrl(returnPillWin, '?pill=1')
+}
+
+function hideToTray(): void {
+  dockEngine.resetDragState()
+  magnet = { targetSlot: null, draggedSlot: null, kind: null }
+  if (fxOverlayWin && !fxOverlayWin.isDestroyed()) fxOverlayWin.hide()
+  if (returnPillWin && !returnPillWin.isDestroyed()) returnPillWin.hide()
+  for (const s of shells) {
+    if (!s.win.isDestroyed()) s.win.hide()
+  }
+}
+
+function restoreEverythingToBridge(forceRedock = true): void {
+  const now = Date.now()
+  if (now - lastRestoreAt < 350) return
+  lastRestoreAt = now
+  focus = null
+  hasMaximizedApp = false
+  for (const s of shells) {
+    if (!s.win.isDestroyed()) {
+      if (s.win.isMinimized()) s.win.restore()
+      s.win.show()
+    }
+  }
+  syncDocking({ force: forceRedock })
+  emitFx({ type: 'teleport', label: '已归位星桥' })
+}
+
+function toggleBridgeVisibility(): void {
+  const primary = shells[0]
+  if (!primary || primary.win.isDestroyed()) return
+  if (primary.win.isVisible() && !primary.win.isMinimized()) hideToTray()
+  else restoreEverythingToBridge(true)
 }
 
 function createShellWindow(desc: DisplayDescriptor, role: ShellRole): ShellInstance {
@@ -379,7 +488,7 @@ function createShellWindow(desc: DisplayDescriptor, role: ShellRole): ShellInsta
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
+      sandbox: true
     }
   })
 
@@ -400,7 +509,6 @@ function createShellWindow(desc: DisplayDescriptor, role: ShellRole): ShellInsta
   })
 
   const inst: ShellInstance = { role, displayId: desc.id, win, hwnd, layout }
-
   const showNow = (): void => {
     if (win.isDestroyed()) return
     if (!win.isVisible()) win.show()
@@ -413,34 +521,27 @@ function createShellWindow(desc: DisplayDescriptor, role: ShellRole): ShellInsta
   win.on('resize', scheduleMoveResizeSync)
   win.on('maximize', scheduleMoveResizeSync)
   win.on('unmaximize', scheduleMoveResizeSync)
+  win.on('minimize', () => dockEngine.resetDragState())
   win.on('restore', scheduleMoveResizeSync)
-
-  // 点击星桥背景/顶底栏后：仅在无弹层、已就绪时轻柔把「已吸附」窗口摆到外壳之上（不抢焦点、不跳屏）
   win.on('focus', () => {
-    if (!booted || modalOpen) return
+    if (!booted || isModalOpen()) return
     if (focusRaiseTimer) clearTimeout(focusRaiseTimer)
     focusRaiseTimer = setTimeout(() => {
       focusRaiseTimer = null
-      if (!booted || modalOpen || win.isDestroyed() || win.isMinimized()) return
+      if (!booted || isModalOpen() || win.isDestroyed() || win.isMinimized() || !win.isVisible()) return
       dockEngine.raiseSnappedVisible()
     }, 90)
   })
-
-  win.on('minimize', () => {
-    if (fxOverlayWin && !fxOverlayWin.isDestroyed()) fxOverlayWin.hide()
+  win.on('close', (e) => {
+    if (!quitting && !isSmokeMode) {
+      e.preventDefault()
+      hideToTray()
+    }
   })
-
   win.on('closed', () => {
     dockEngine.unregisterShellHwnd(hwnd)
     const idx = shells.indexOf(inst)
     if (idx >= 0) shells.splice(idx, 1)
-    if (role === 'primary' || role === 'single') {
-      if (fxOverlayWin && !fxOverlayWin.isDestroyed()) fxOverlayWin.destroy()
-      if (returnPillWin && !returnPillWin.isDestroyed()) returnPillWin.destroy()
-      for (const other of [...shells]) {
-        if (!other.win.isDestroyed()) other.win.close()
-      }
-    }
   })
 
   loadRendererUrl(win)
@@ -453,11 +554,14 @@ function rebuildShellsForDisplays(): void {
   const saved = loadDisplayPrefs(projectRoot, displaySig, loaded.machine)
   if (saved?.deck) deck = saved.deck
   if (saved?.preset) preset = saved.preset
+  if (saved?.modeOverride) modeOverride = saved.modeOverride
   if (saved?.stageViewMode) stageViewMode = saved.stageViewMode
   if (saved?.theme) theme = saved.theme
   if (saved?.fxTier) fxTier = saved.fxTier
+  if (saved?.companionStyle) companionStyle = saved.companionStyle
   if (typeof saved?.sound === 'boolean') sound = saved.sound
   if (saved?.xListUrl) loaded.config.web.xList = saved.xListUrl
+  if (activeTrayCallbacks) tray.updateMenu(activeTrayCallbacks, sound)
 
   mode = pickMode(
     displays.map((d) => ({ width: d.workArea.w, height: d.workArea.h })),
@@ -479,10 +583,7 @@ function rebuildShellsForDisplays(): void {
     shells.push(createShellWindow(displays[0], 'single'))
   }
   webViews.setOverlayPaused(false)
-  if (shells[0]) {
-    createFxOverlay(shells[0])
-    createReturnPill()
-  }
+  if (shells[0]) createAuxiliaryWindows(shells[0])
   recomputeLayouts()
 }
 
@@ -498,6 +599,7 @@ function persistPrefs(): void {
       stageViewMode,
       theme,
       fxTier,
+      companionStyle,
       sound,
       xListUrl: loaded.config.web.xList
     },
@@ -512,26 +614,14 @@ function findDeckForSlot(slot: SlotId): DeckId | null {
   return null
 }
 
-/** 一键退回星桥：退出任意原生最大化或聚焦放大，平滑吸回原格位 */
-function restoreEverythingToBridge(): void {
-  focus = null
-  hasMaximizedApp = false
-  for (const s of shells) {
-    if (!s.win.isDestroyed()) {
-      if (s.win.isMinimized()) s.win.restore()
-      s.win.show()
-    }
-  }
-  syncDocking({ force: true })
-  emitFx({ type: 'teleport', label: '已归位星桥' })
-}
-
 async function performDispatch(req: {
   to: NativeSlotId
   text: string
   from?: string
+  ensembleId?: string
   kind?: BoardEntry['kind']
 }): Promise<{ ok: boolean; entry?: BoardEntry; detail?: string }> {
+  let switchedDeck = false
   const targetDeck = findDeckForSlot(req.to)
   if (mode === 'deck' && targetDeck) {
     let changed = false
@@ -540,38 +630,39 @@ async function performDispatch(req: {
       preset = 'default'
       focus = null
       changed = true
+      switchedDeck = true
     }
     if ((targetDeck === 1 || targetDeck === 2) && activeStageSlot[targetDeck] !== req.to) {
       activeStageSlot = { ...activeStageSlot, [targetDeck]: req.to }
       changed = true
+      switchedDeck = true
     }
     if (changed) syncDocking()
   }
 
-  emitFx({
-    type: 'beam',
-    fromSlot: 'command',
-    toSlot: req.to,
-    label: `派单 → ${SLOT_LABELS[req.to]}`
-  })
-
+  emitFx({ type: 'beam', fromSlot: 'command', toSlot: req.to, label: `派单 → ${SLOT_LABELS[req.to]}` })
   const entry = board.append({
     from: req.from || '反重力 · 总控',
     to: SLOT_LABELS[req.to],
+    ensembleId: req.ensembleId ?? req.to,
     kind: req.kind || 'dispatch',
-    text: req.text.slice(0, 140),
+    text: req.text.slice(0, 600),
     status: 'queued'
   })
   broadcastState()
 
-  const focused = dockEngine.focusSlot(req.to)
-  if (!focused) {
-    board.updateStatus(entry.id, 'done')
-    broadcastState()
-    return { ok: false, entry, detail: `${SLOT_LABELS[req.to]} 窗口未运行，请先启动后再派单` }
+  if (switchedDeck) {
+    await new Promise((r) => setTimeout(r, 220))
   }
 
-  const paste = await safePasteToFocusedWindow(req.text)
+  const focused = dockEngine.focusSlot(req.to)
+  if (!focused) {
+    broadcastState()
+    return { ok: false, entry, detail: `${SLOT_LABELS[req.to]} 窗口未运行，任务保留在「待派发」，请先启动后重试` }
+  }
+
+  const expectedHwnd = dockEngine.getHwnd(req.to)
+  const paste = await safePasteToFocusedWindow(req.text, expectedHwnd)
   board.updateStatus(entry.id, paste.ok ? 'pasted' : 'queued')
   if (paste.ok) {
     emitFx({
@@ -585,8 +676,66 @@ async function performDispatch(req: {
   return {
     ok: paste.ok,
     entry,
-    detail: paste.ok ? '已粘贴到目标输入框（人工确认后按回车发送）' : '模拟粘贴未生效'
+    detail: paste.detail ?? (paste.ok ? '已粘贴到目标输入框（人工确认后按回车发送）' : '模拟粘贴未生效')
   }
+}
+
+async function triggerEnsembleAction(ensembleId: string): Promise<{ ok: boolean; detail?: string }> {
+  const ens = ensembles.find((e) => e.id === ensembleId)
+  if (!ens) return { ok: false, detail: '未找到编队定义' }
+
+  if (ens.action === 'radar') {
+    deck = 3
+    preset = 'default'
+    syncDocking()
+    await refreshIntelData()
+    const top3 = [...intelBundle.trending, ...intelBundle.radar]
+      .filter((x) => x.escalated)
+      .slice(0, 3)
+      .map((x, i) => `${i + 1}. [${x.meta ?? x.source}] ${x.title} (${x.url})`)
+      .join('\n')
+    const repoNames = loaded.config.repos.map((r) => r.name).join(' / ') || '当前工作区'
+    const prompt = `【共享编队 · 情报价值排序】以下为最新呈报 Top 3 高价值情报，请给出对「${repoNames}」的启发与 1 条可落地动作：\n${top3 || '暂无新置顶条目'}`
+    return performDispatch({ to: 'command', text: prompt, from: ens.name, ensembleId: ens.id, kind: 'intel' })
+  }
+
+  if (ens.action === 'git-check') {
+    await refreshProjectData()
+    const summary = repoStatuses
+      .map((r) => `- ${r.name} (${r.branch ?? '?'}): ↑${r.ahead} ↓${r.behind} ✎${r.changes}`)
+      .join('\n')
+    const prompt = `【共享编队 · Git 同步与零泄露核验】当前各子项目状态如下，请梳理推送优先级并检查是否存在敏感文件：\n${summary}`
+    return performDispatch({ to: 'command', text: prompt, from: ens.name, ensembleId: ens.id, kind: 'system' })
+  }
+
+  if (ens.action === 'minutes') {
+    deck = 4
+    preset = 'default'
+    syncDocking()
+    dockEngine.focusSlot('feishuMinutes')
+    if (ens.promptTemplate) {
+      return performDispatch({ to: 'command', text: ens.promptTemplate, from: ens.name, ensembleId: ens.id, kind: 'minutes' })
+    }
+    return { ok: true, detail: '已切至飞书妙记' }
+  }
+
+  if (ens.action === 'm8-review') {
+    const target = ens.targetSlot ?? 'gemini'
+    return performDispatch({
+      to: target,
+      text: ens.promptTemplate ?? '请以苛刻独立审稿人视角按 P0/P1 挑刺以下内容：\n',
+      from: ens.name,
+      ensembleId: ens.id,
+      kind: 'review'
+    })
+  }
+
+  if (ens.deck) {
+    deck = ens.deck
+    syncDocking()
+  }
+  if (ens.targetSlot) dockEngine.focusSlot(ens.targetSlot)
+  return { ok: true, detail: `已聚焦 ${ens.name}` }
 }
 
 async function refreshIntelData(): Promise<void> {
@@ -604,46 +753,62 @@ async function refreshProjectData(): Promise<void> {
   ])
   repoStatuses = repos
   projectCards = projects
+  cachedObsidianVaults = discoverObsidianVaults(loaded.config.apps.obsidian?.vaults ?? [])
   broadcastState()
 }
 
 function startMagnetWatcher(): void {
   if (isSmokeMode || magnetInterval) return
   magnetInterval = setInterval(async () => {
-    if (!booted || magnetTickBusy) return
+    const anyShellActive = shells.some(
+      (s) => !s.win.isDestroyed() && s.win.isVisible() && !s.win.isMinimized()
+    )
+    if (!booted || !anyShellActive || magnetTickBusy) return
     magnetTickBusy = true
     try {
       const res = await dockEngine.tickMagnet()
       const maxChanged = res.hasMaximizedApp !== hasMaximizedApp
-      magnetTarget = res.magnetTarget
+      magnet = res.magnet
       hasMaximizedApp = res.hasMaximizedApp
 
-      if (res.snappedSlot) {
+      if (res.swappedPair) {
+        const [a, b] = res.swappedPair
+        const pair: [NativeSlotId, NativeSlotId] = [a, b]
+        slotSwapHistory = [...slotSwapHistory, pair].slice(-24)
+        syncDocking({ force: true })
+        emitFx({
+          type: 'teleport',
+          fromSlot: a,
+          toSlot: b,
+          label: `⇄ ${SLOT_LABELS[a]} 与 ${SLOT_LABELS[b]} 已互换`
+        })
+        return
+      } else if (res.snappedSlot) {
         emitFx({
           type: 'teleport',
           toSlot: res.snappedSlot,
           label: `🧲 ${SLOT_LABELS[res.snappedSlot]} 已磁吸归位`
         })
       }
+
       if (res.changed || maxChanged) {
-        // 仅刷新状态指示，不强行重排其他窗口，防止跳屏
-        for (const app of Object.values(loaded.config.apps)) {
-          const m = dockEngine.getManaged(app.slot)
+        for (const appEntry of Object.values(loaded.config.apps)) {
+          const m = dockEngine.getManaged(appEntry.slot)
           if (!m) continue
           if (m.attach === 'free') {
-            dockStatuses[app.slot] = {
+            dockStatuses[appEntry.slot] = {
               status: 'free',
               title: m.title,
               detail: '已自由脱壳（拖近格位自动磁吸，或点「吸回」）'
             }
           } else if (m.attach === 'maximized') {
-            dockStatuses[app.slot] = {
+            dockStatuses[appEntry.slot] = {
               status: 'maximized',
               title: m.title,
-              detail: '原生全屏放大中（按 Ctrl+Shift+Z 或点顶部胶囊缩回星桥）'
+              detail: '原生全屏放大中（Ctrl+Alt+Z 或点顶部胶囊缩回星桥）'
             }
           } else if (m.attach === 'snapped' && m.lastTarget) {
-            dockStatuses[app.slot] = { status: 'docked', title: m.title }
+            dockStatuses[appEntry.slot] = { status: 'docked', title: m.title }
           }
         }
         broadcastState()
@@ -655,18 +820,16 @@ function startMagnetWatcher(): void {
 }
 
 async function runBootSequence(): Promise<void> {
+  const myToken = ++bootRunToken
   booted = false
+  webViews.setOverlayPaused(true)
   const appEntries = Object.entries(loaded.config.apps)
 
   bootItems = [
     { id: 'vpn', label: 'VPN 英国节点（Clash Verge）', status: 'pending' },
-    ...appEntries.map(([k, a]) => ({
-      id: `app:${k}`,
-      label: a.label,
-      status: 'pending' as const
-    })),
-    { id: 'bridge', label: '本地派单 Bridge + 共享任务板', status: 'pending' },
-    { id: 'dock', label: '零冲突磁吸引擎就绪', status: 'pending' }
+    ...appEntries.map(([k, a]) => ({ id: `app:${k}`, label: a.label, status: 'pending' as const })),
+    { id: 'bridge', label: '本地派单 Bridge + METR 任务板', status: 'pending' },
+    { id: 'dock', label: '跨格位磁吸引擎就绪', status: 'pending' }
   ]
   broadcastState()
 
@@ -676,8 +839,6 @@ async function runBootSequence(): Promise<void> {
   }
 
   setItem('vpn', { status: 'running', detail: '正在检查代理状态...' })
-  vpnState = { status: 'connecting', detail: '正在连接首选节点...' }
-  broadcastState()
   vpnState = isNoLaunchMode
     ? await getVpnStatus(loaded.config.vpn)
     : await connectPreferredVpn(loaded.config.vpn)
@@ -692,13 +853,15 @@ async function runBootSequence(): Promise<void> {
   await Promise.all(
     appEntries.map(async ([key, entry]) => {
       const id = `app:${key}`
-      setItem(id, {
-        status: 'running',
-        detail: isNoLaunchMode ? '探测运行窗口...' : '正在检查/启动...'
-      })
-      const effectiveEntry = isNoLaunchMode ? { ...entry, autoLaunch: false } : entry
-      const res = await ensureAppRunning(key, effectiveEntry, excludeHwnds, 15000)
+      setItem(id, { status: 'running', detail: isNoLaunchMode ? '探测运行窗口...' : '正在检查/启动...' })
+      const res = await ensureAppRunning(
+        key,
+        isNoLaunchMode ? { ...entry, autoLaunch: false } : entry,
+        excludeHwnds,
+        15000
+      )
       setItem(id, { status: res.status, detail: res.detail })
+      if (res.status === 'warn') pushNoise('boot', `${entry.label} 按需未启动`, res.detail ?? '')
     })
   )
 
@@ -716,7 +879,7 @@ async function runBootSequence(): Promise<void> {
         syncDocking()
       },
       triggerFx: emitFx,
-      listBoard: () => board.list(30),
+      listBoard: () => board.list(40),
       postBoard: (entry) => {
         const saved = board.append(entry)
         broadcastState()
@@ -725,13 +888,9 @@ async function runBootSequence(): Promise<void> {
     })
     setItem('bridge', { status: 'ok', detail: `127.0.0.1:${desc.port} 已就绪` })
   } catch (err) {
-    setItem('bridge', {
-      status: 'warn',
-      detail: err instanceof Error ? err.message : '启动失败'
-    })
+    setItem('bridge', { status: 'warn', detail: err instanceof Error ? err.message : '启动失败' })
   }
 
-  setItem('dock', { status: 'running', detail: '计算格位并吸附原生窗口...' })
   const savedOrigins: Array<{ hwnd: number; rect: PhysicalRect; maximized: boolean }> = []
   if (isSmokeMode) {
     const pre = dockEngine.scan(loaded.config.apps)
@@ -742,20 +901,20 @@ async function runBootSequence(): Promise<void> {
     }
   }
 
+  if (myToken !== bootRunToken) return
+
   booted = true
+  webViews.setOverlayPaused(isModalOpen())
   syncDocking({ force: true })
   const dockedCount = Object.values(dockStatuses).filter(
     (d) => d?.status === 'docked' || d?.status === 'overflow' || d?.status === 'hidden'
   ).length
-  setItem('dock', { status: 'ok', detail: `已接入 ${dockedCount} 个原生窗口（支持近距磁吸）` })
+  setItem('dock', { status: 'ok', detail: `已接入 ${dockedCount} 个原生窗口（跨格位磁吸在线）` })
 
   startMagnetWatcher()
   await refreshProjectData()
-  if (!isSmokeMode) {
-    void refreshIntelData()
-  } else {
-    await refreshIntelData()
-  }
+  if (!isSmokeMode) void refreshIntelData()
+  else await refreshIntelData()
 
   if (isSmokeMode) {
     if (smokeShotPath && shells[0] && !shells[0].win.isDestroyed()) {
@@ -772,343 +931,50 @@ async function runBootSequence(): Promise<void> {
       ok: true,
       timestamp: new Date().toISOString(),
       machine: loaded.machine,
-      configPath: loaded.configPath,
       mode,
       stageViewMode,
       displaySig,
       bridgePort: bridgeServer.getPort(),
       vpn: vpnState,
-      boot: bootItems,
-      dock: dockStatuses,
-      managedSnapshots: dockEngine.snapshot(),
+      ensemblesCount: ensembles.length,
       repos: repoStatuses,
       projectsCount: projectCards.length,
       intelTrendingCount: intelBundle.trending.length,
       intelRadarCount: intelBundle.radar.length,
-      intelEscalatedCount:
-        intelBundle.trending.filter((x) => x.escalated).length +
-        intelBundle.radar.filter((x) => x.escalated).length,
-      intelErrors: intelBundle.errors
+      intelErrors: intelBundle.errors,
+      managedSnapshots: dockEngine.snapshot()
     }
     if (smokeOutPath) {
       fs.mkdirSync(path.dirname(smokeOutPath), { recursive: true })
       fs.writeFileSync(smokeOutPath, JSON.stringify(report, null, 2), 'utf-8')
-    } else {
-      console.log(JSON.stringify(report, null, 2))
     }
     dockEngine.releaseAll()
-    for (const o of savedOrigins) {
-      restoreWindowRaw(o.hwnd, o.rect, o.maximized)
-    }
+    for (const o of savedOrigins) restoreWindowRaw(o.hwnd, o.rect, o.maximized)
     bridgeServer.stop()
     webViews.destroyAll()
+    quitting = true
     setTimeout(() => app.quit(), 300)
   }
 }
 
-function registerShortcuts(): void {
-  for (const d of [1, 2, 3, 4] as DeckId[]) {
-    globalShortcut.register(`CommandOrControl+${d}`, () => {
-      emitFx({ type: 'warp', label: `甲板 ${d}` })
-      deck = d
-      preset = 'default'
-      focus = null
-      persistPrefs()
-      syncDocking()
-    })
-    globalShortcut.register(`Alt+${d}`, () => {
-      const list = DECK_SLOTS[deck]
-      const targetSlot = list?.[d - 1]
-      if (!targetSlot) return
-      activeStageSlot = { ...activeStageSlot, [deck]: targetSlot }
-      preset = 'default'
-      focus = null
-      emitFx({ type: 'teleport', toSlot: targetSlot })
-      syncDocking()
-    })
-  }
-  globalShortcut.register('CommandOrControl+Shift+R', () => {
-    syncDocking({ force: true })
-  })
-  globalShortcut.register('CommandOrControl+Shift+Z', () => {
-    restoreEverythingToBridge()
-  })
-  globalShortcut.register('CommandOrControl+Shift+Space', () => {
-    restoreEverythingToBridge()
-  })
-}
-
-function registerIpc(): void {
-  ipcMain.handle('bridge:get-state', (e) => {
-    const inst = shells.find((s) => s.win.webContents === e.sender) ?? shells[0]
-    return inst ? getShellState(inst) : null
-  })
-
-  ipcMain.handle('bridge:set-deck', (_e, next: DeckId) => {
-    if (next !== deck) emitFx({ type: 'warp', label: `甲板 ${next}` })
-    deck = next
-    preset = 'default'
-    focus = null
-    persistPrefs()
-    syncDocking()
-  })
-
-  ipcMain.handle('bridge:set-stage-slot', (_e, d: DeckId, slot: SlotId) => {
-    activeStageSlot = { ...activeStageSlot, [d]: slot }
-    if (deck !== d) deck = d
-    preset = 'default'
-    focus = null
-    emitFx({ type: 'teleport', toSlot: slot })
-    syncDocking()
-  })
-
-  ipcMain.handle('bridge:set-stage-view-mode', (_e, next: StageLayoutPref) => {
-    stageViewMode = next
-    focus = null
-    persistPrefs()
-    syncDocking({ force: true })
-  })
-
-  ipcMain.handle('bridge:set-preset', (_e, next: PresetId) => {
-    emitFx({ type: 'warp', label: next })
-    preset = next
-    focus = null
-    persistPrefs()
-    syncDocking()
-  })
-
-  ipcMain.handle('bridge:set-mode-override', (_e, next: 'auto' | LayoutMode) => {
-    modeOverride = next
-    focus = null
-    persistPrefs()
-    rebuildShellsForDisplays()
-    syncDocking()
-  })
-
-  ipcMain.handle('bridge:toggle-focus', (_e, slot: SlotId | null) => {
-    focus = focus === slot ? null : slot
-    if (slot) emitFx({ type: 'teleport', toSlot: slot })
-    syncDocking()
-  })
-
-  ipcMain.handle('bridge:restore-to-bridge', () => {
-    restoreEverythingToBridge()
-  })
-
-  ipcMain.handle('bridge:swap-mini-slot', (_e, slot: SlotId | null) => {
-    const prev = miniSlot
-    miniSlot = slot === prev ? null : slot
-    emitFx({ type: 'teleport', fromSlot: prev ?? undefined, toSlot: slot ?? undefined })
-    if (slot && mode === 'deck') {
-      const targetDeck = findDeckForSlot(slot)
-      if (targetDeck) {
-        deck = targetDeck
-        preset = 'default'
-        if (targetDeck === 1 || targetDeck === 2) {
-          activeStageSlot = { ...activeStageSlot, [targetDeck]: slot }
-        }
-      }
-    }
-    syncDocking()
-  })
-
-  ipcMain.handle('bridge:redock-all', () => syncDocking({ force: true }))
-
-  ipcMain.handle('bridge:snap-slot-back', async (_e, slot: NativeSlotId) => {
-    await dockEngine.snapSlotBack(slot)
-    emitFx({ type: 'teleport', toSlot: slot, label: `🧲 ${SLOT_LABELS[slot]} 已吸回` })
-    syncDocking()
-  })
-
-  ipcMain.handle('bridge:focus-slot', (_e, slot: NativeSlotId) => {
-    dockEngine.focusSlot(slot)
-  })
-
-  ipcMain.handle('bridge:detach-slot', (_e, slot: NativeSlotId) => {
-    dockEngine.detachSlot(slot)
-    syncDocking()
-  })
-
-  ipcMain.handle('bridge:launch-slot', (_e, slot: NativeSlotId) => {
-    const entry = Object.values(loaded.config.apps).find((a) => a.slot === slot)
-    if (!entry) return { ok: false, error: '未找到应用配置' }
-    const res = launchSingleApp(entry)
-    if (res.ok) setTimeout(() => syncDocking(), 2500)
-    return res
-  })
-
-  ipcMain.handle('bridge:dispatch-text', async (_e, req) => performDispatch(req))
-
-  ipcMain.handle('bridge:post-board-note', (_e, text: string, to = '全体舰桥') => {
-    if (!text.trim()) return
-    board.append({ from: '指挥官', to, kind: 'system', text: text.trim(), status: 'done' })
-    broadcastState()
-  })
-
-  ipcMain.handle('bridge:open-obsidian', async (_e, vaultName: string) => {
-    await shell.openExternal(`obsidian://open?vault=${encodeURIComponent(vaultName)}`)
-  })
-
-  ipcMain.handle('bridge:open-external', async (_e, target: string) => {
-    if (/^https?:\/\//i.test(target)) await shell.openExternal(target)
-    else await shell.openPath(target)
-  })
-
-  ipcMain.handle('bridge:reload-web-slot', (_e, slot: EmbeddedWebSlot) => {
-    webViews.reload(slot)
-  })
-
-  ipcMain.handle('bridge:set-x-list-url', (_e, url: string) => {
-    loaded.config.web.xList = url.trim()
-    persistPrefs()
-    syncDocking()
-  })
-
-  ipcMain.handle('bridge:save-radar-settings', async (_e, next: RadarSettings) => {
-    saveRadarSettings(projectRoot, next)
-    broadcastState()
-    await refreshIntelData()
-  })
-
-  ipcMain.handle('bridge:move-repo', async (_e, index: number, dir: 'up' | 'down') => {
-    const list = [...loaded.config.repos]
-    const targetIdx = dir === 'up' ? index - 1 : index + 1
-    if (index < 0 || index >= list.length || targetIdx < 0 || targetIdx >= list.length) return
-    const [item] = list.splice(index, 1)
-    list.splice(targetIdx, 0, item)
-    loaded.config.repos = list
-    saveLocalRepos(projectRoot, list, loaded.machine)
-    await refreshProjectData()
-  })
-
-  ipcMain.handle('bridge:add-repo-dialog', async () => {
-    const hostWin = shells[0]?.win
-    const res = await dialog.showOpenDialog(hostWin, {
-      title: '选择要接入星桥的子项目文件夹',
-      properties: ['openDirectory']
-    })
-    if (res.canceled || !res.filePaths[0]) return { added: false }
-    const picked = res.filePaths[0]
-    if (loaded.config.repos.some((r) => path.resolve(r.path).toLowerCase() === path.resolve(picked).toLowerCase())) {
-      return { added: false }
-    }
-    const name = path.basename(picked)
-    loaded.config.repos = [...loaded.config.repos, { name, path: picked }]
-    saveLocalRepos(projectRoot, loaded.config.repos, loaded.machine)
-    await refreshProjectData()
-    return { added: true, name }
-  })
-
-  ipcMain.handle('bridge:remove-repo', async (_e, repoPath: string) => {
-    loaded.config.repos = loaded.config.repos.filter(
-      (r) => path.resolve(r.path).toLowerCase() !== path.resolve(repoPath).toLowerCase()
-    )
-    saveLocalRepos(projectRoot, loaded.config.repos, loaded.machine)
-    await refreshProjectData()
-  })
-
-  ipcMain.handle('bridge:set-overlay-paused', (_e, paused: boolean) => {
-    modalOpen = paused
-    webViews.setOverlayPaused(paused)
-    syncDocking()
-  })
-
-  ipcMain.handle('bridge:refresh-intel', async () => {
-    await refreshIntelData()
-  })
-
-  ipcMain.handle('bridge:refresh-projects', async () => {
-    await refreshProjectData()
-  })
-
-  ipcMain.handle('bridge:reconnect-vpn', async () => {
-    vpnState = { status: 'connecting', detail: '正在重连英国节点...' }
-    broadcastState()
-    vpnState = await connectPreferredVpn(loaded.config.vpn, true)
-    broadcastState()
-  })
-
-  ipcMain.handle('bridge:refresh-git', async () => {
-    await refreshProjectData()
-  })
-
-  ipcMain.handle('bridge:open-repo-desktop', (_e, repoPath: string) => {
-    const exe = loaded.config.apps.githubDesktop?.exe ?? ''
-    return openRepoInGitHubDesktop(repoPath, exe)
-  })
-
-  ipcMain.handle('bridge:open-minutes', async () => {
-    emitFx({ type: 'warp', label: '飞书妙记' })
-    deck = 4
-    preset = 'default'
-    focus = null
-    syncDocking()
-    const focused = dockEngine.focusSlot('feishuMinutes')
-    if (!focused && loaded.config.apps.feishu?.minutesUrl) {
-      await shell.openExternal(loaded.config.apps.feishu.minutesUrl)
-    }
-  })
-
-  ipcMain.handle('bridge:set-theme', (_e, next: ThemeId) => {
-    theme = next
-    persistPrefs()
-    broadcastState()
-  })
-
-  ipcMain.handle('bridge:set-fx-tier', (_e, next: 'auto' | FxTier) => {
-    fxTier = next
-    persistPrefs()
-    broadcastState()
-  })
-
-  ipcMain.handle('bridge:set-sound', (_e, enabled: boolean) => {
-    sound = enabled
-    persistPrefs()
-    broadcastState()
-  })
-
-  ipcMain.handle('bridge:report-low-fps', (_e, low: boolean) => {
-    if (lowFpsDetected !== low) {
-      lowFpsDetected = low
-      broadcastState()
-    }
-  })
-
-  ipcMain.handle('bridge:dismiss-boot', () => {
-    booted = true
-    syncDocking({ force: true })
-    startMagnetWatcher()
-  })
-
-  ipcMain.handle('bridge:rerun-boot', () => {
-    void runBootSequence()
-  })
-
-  ipcMain.handle('bridge:window-action', (e, action: 'minimize' | 'maximize' | 'close') => {
-    const win = BrowserWindow.fromWebContents(e.sender)
-    if (!win) return
-    if (action === 'minimize') win.minimize()
-    else if (action === 'maximize') {
-      if (win.isMaximized()) win.unmaximize()
-      else win.maximize()
-    } else if (action === 'close') {
-      app.quit()
-    }
-  })
+function quitCleanly(): void {
+  quitting = true
+  app.quit()
 }
 
 const gotLock = isSmokeMode ? true : app.requestSingleInstanceLock()
 if (!gotLock) {
   app.quit()
 } else {
-  app.on('second-instance', () => {
-    restoreEverythingToBridge()
-  })
+  app.on('second-instance', () => restoreEverythingToBridge(true))
 
   void app.whenReady().then(() => {
     projectRoot = resolveProjectRoot()
     loaded = loadConfig(projectRoot)
     board = new MessageBoard(projectRoot)
+    ensembles = loadEnsembles(projectRoot)
+    cachedRadarSettings = readRadarSettings(projectRoot)
+    cachedObsidianVaults = discoverObsidianVaults(loaded.config.apps.obsidian?.vaults ?? [])
 
     modeOverride = loaded.config.ui.modeOverride
     deck = loaded.config.ui.defaultDeck
@@ -1127,9 +993,339 @@ if (!gotLock) {
       broadcastState()
     })
 
-    registerIpc()
+    const trayCallbacks = {
+      onShowBridge: () => restoreEverythingToBridge(true),
+      onRedockAll: () => syncDocking({ force: true }),
+      onToggleSound: () => {
+        sound = !sound
+        persistPrefs()
+        tray.updateMenu(trayCallbacks, sound)
+        broadcastState()
+      },
+      onQuit: quitCleanly
+    }
+    activeTrayCallbacks = trayCallbacks
+
+    registerBridgeIpc({
+      getState: (sender) => {
+        const inst = shells.find((s) => s.win.webContents === sender) ?? shells[0]
+        return inst ? getShellState(inst) : null
+      },
+      setDeck: (next) => {
+        if (next !== deck) emitFx({ type: 'warp', label: `甲板 ${next}` })
+        deck = next
+        preset = 'default'
+        focus = null
+        persistPrefs()
+        syncDocking()
+      },
+      setStageSlot: (d, slot) => {
+        activeStageSlot = { ...activeStageSlot, [d]: slot }
+        deck = d
+        preset = 'default'
+        focus = null
+        emitFx({ type: 'teleport', toSlot: slot })
+        syncDocking()
+      },
+      setStageViewMode: (next) => {
+        stageViewMode = next
+        focus = null
+        persistPrefs()
+        syncDocking({ force: true })
+      },
+      setPreset: (next) => {
+        emitFx({ type: 'warp', label: next })
+        preset = next
+        focus = null
+        persistPrefs()
+        syncDocking()
+      },
+      setModeOverride: (next) => {
+        modeOverride = next
+        focus = null
+        persistPrefs()
+        rebuildShellsForDisplays()
+        syncDocking()
+      },
+      toggleFocus: (slot) => {
+        if (!slot || focus === slot) {
+          focus = null
+        } else {
+          const td = findDeckForSlot(slot)
+          if (mode === 'deck' && td && td !== deck) {
+            deck = td
+            preset = 'default'
+          }
+          focus = slot
+          emitFx({ type: 'teleport', toSlot: slot })
+        }
+        syncDocking()
+      },
+      restoreToBridge: () => restoreEverythingToBridge(true),
+      swapMiniSlot: (slot) => {
+        const prev = miniSlot
+        miniSlot = slot === prev ? null : slot
+        emitFx({ type: 'teleport', fromSlot: prev ?? undefined, toSlot: miniSlot ?? undefined })
+        if (miniSlot && mode === 'deck') {
+          const td = findDeckForSlot(miniSlot)
+          if (td) {
+            deck = td
+            preset = 'default'
+            if (td === 1 || td === 2) activeStageSlot = { ...activeStageSlot, [td]: miniSlot }
+          }
+        }
+        syncDocking()
+      },
+      redockAll: () => syncDocking({ force: true }),
+      snapSlotBack: async (slot) => {
+        await dockEngine.snapSlotBack(slot)
+        emitFx({ type: 'teleport', toSlot: slot, label: `🧲 ${SLOT_LABELS[slot]} 已吸回` })
+        syncDocking()
+      },
+      focusSlot: (slot) => void dockEngine.focusSlot(slot),
+      detachSlot: (slot) => {
+        dockEngine.detachSlot(slot)
+        syncDocking()
+      },
+      launchSlot: (slot) => {
+        const entry = Object.values(loaded.config.apps).find((a) => a.slot === slot)
+        if (!entry) return { ok: false, error: '未找到应用配置' }
+        const res = launchSingleApp(entry)
+        if (res.ok) setTimeout(() => syncDocking(), 2500)
+        return res
+      },
+      dispatchText: performDispatch,
+      postBoardNote: (text, to = '全体舰桥', ensembleId) => {
+        if (!text.trim()) return
+        board.append({ from: '指挥官', to, ensembleId, kind: 'system', text: text.trim(), status: 'queued' })
+        broadcastState()
+      },
+      advanceBoardStatus: (id) => {
+        board.advanceStatus(id)
+        broadcastState()
+      },
+      attachBoardArtifact: (id, artifactPath) => {
+        board.attachArtifact(id, artifactPath)
+        broadcastState()
+      },
+      triggerEnsemble: triggerEnsembleAction,
+      openObsidianVault: async (vaultName) => {
+        await shell.openExternal(`obsidian://open?vault=${encodeURIComponent(vaultName)}`)
+      },
+      openExternal: async (target) => {
+        const clean = (target || '').trim()
+        if (!clean || clean.startsWith('\\\\')) return
+        if (/^https?:\/\//i.test(clean)) {
+          try {
+            const u = new URL(clean)
+            if (u.protocol === 'http:' || u.protocol === 'https:') {
+              await shell.openExternal(u.toString())
+            }
+          } catch {
+            // reject malformed url
+          }
+          return
+        }
+
+        let localPath = ''
+        if (/^file:\/\//i.test(clean)) {
+          try {
+            localPath = fileURLToPath(clean)
+          } catch {
+            return
+          }
+        } else if (/^[a-zA-Z]:[\\/]/.test(clean)) {
+          localPath = clean
+        } else {
+          return
+        }
+
+        const resolved = path.resolve(localPath)
+        const allowedRoots = [projectRoot, ...loaded.config.repos.map((r) => path.resolve(r.path))]
+        const isInsideAllowed = allowedRoots.some((root) => {
+          const normRoot = path.resolve(root).toLowerCase()
+          const normTarget = resolved.toLowerCase()
+          return normTarget === normRoot || normTarget.startsWith(normRoot + path.sep)
+        })
+        if (!isInsideAllowed || !fs.existsSync(resolved)) return
+
+        const stat = fs.statSync(resolved)
+        const SAFE_DOC_EXTS = new Set(['.md', '.txt', '.pdf', '.json', '.xlsx', '.csv', '.png', '.jpg', '.jpeg', '.webp', '.svg'])
+        if (stat.isDirectory() || SAFE_DOC_EXTS.has(path.extname(resolved).toLowerCase())) {
+          await shell.openPath(resolved)
+        } else {
+          // 可执行或脚本文件仅在资源管理器中高亮定位，严禁直接执行
+          shell.showItemInFolder(resolved)
+        }
+      },
+      reloadWebSlot: (slot) => webViews.reload(slot),
+      setXListUrl: (url) => {
+        loaded.config.web.xList = url.trim()
+        persistPrefs()
+        syncDocking()
+      },
+      saveRadarSettings: async (next) => {
+        cachedRadarSettings = saveRadarSettings(projectRoot, next)
+        broadcastState()
+        await refreshIntelData()
+      },
+      moveRepo: async (index, dir) => {
+        const list = [...loaded.config.repos]
+        const targetIdx = dir === 'up' ? index - 1 : index + 1
+        if (index < 0 || index >= list.length || targetIdx < 0 || targetIdx >= list.length) return
+        const [item] = list.splice(index, 1)
+        list.splice(targetIdx, 0, item)
+        loaded.config.repos = list
+        saveLocalRepos(projectRoot, list, loaded.machine)
+        await refreshProjectData()
+      },
+      addRepoDialog: async () => {
+        const res = await dialog.showOpenDialog(shells[0]?.win, {
+          title: '选择要接入星桥的子项目文件夹',
+          properties: ['openDirectory']
+        })
+        if (res.canceled || !res.filePaths[0]) return { added: false }
+        const picked = res.filePaths[0]
+        if (loaded.config.repos.some((r) => path.resolve(r.path).toLowerCase() === path.resolve(picked).toLowerCase())) {
+          return { added: false }
+        }
+        const name = path.basename(picked)
+        loaded.config.repos = [...loaded.config.repos, { name, path: picked }]
+        saveLocalRepos(projectRoot, loaded.config.repos, loaded.machine)
+        await refreshProjectData()
+        return { added: true, name }
+      },
+      removeRepo: async (repoPath) => {
+        loaded.config.repos = loaded.config.repos.filter(
+          (r) => path.resolve(r.path).toLowerCase() !== path.resolve(repoPath).toLowerCase()
+        )
+        saveLocalRepos(projectRoot, loaded.config.repos, loaded.machine)
+        await refreshProjectData()
+      },
+      setOverlayPaused: (senderId, paused) => {
+        if (paused) {
+          pausedSenders.add(senderId)
+          if (focusRaiseTimer) {
+            clearTimeout(focusRaiseTimer)
+            focusRaiseTimer = null
+          }
+        } else {
+          pausedSenders.delete(senderId)
+        }
+        webViews.setOverlayPaused(isModalOpen())
+        syncDocking()
+      },
+      refreshIntel: refreshIntelData,
+      refreshProjects: refreshProjectData,
+      reconnectVpn: async () => {
+        vpnState = { status: 'connecting', detail: '正在重连英国节点...' }
+        broadcastState()
+        vpnState = await connectPreferredVpn(loaded.config.vpn, true)
+        broadcastState()
+      },
+      openRepoInDesktop: (repoPath) =>
+        openRepoInGitHubDesktop(repoPath, loaded.config.apps.githubDesktop?.exe ?? ''),
+      openMinutes: async () => {
+        emitFx({ type: 'warp', label: '飞书妙记' })
+        deck = 4
+        preset = 'default'
+        focus = null
+        syncDocking()
+        const focused = dockEngine.focusSlot('feishuMinutes')
+        const mUrl = loaded.config.apps.feishu?.minutesUrl ?? ''
+        if (!focused && /^https?:\/\//i.test(mUrl) && !mUrl.includes('<your-tenant>')) {
+          await shell.openExternal(mUrl)
+        }
+      },
+      setTheme: (next) => {
+        theme = next
+        persistPrefs()
+        broadcastState()
+      },
+      setFxTier: (next) => {
+        fxTier = next
+        persistPrefs()
+        broadcastState()
+      },
+      setCompanionStyle: (next) => {
+        companionStyle = next
+        persistPrefs()
+        broadcastState()
+      },
+      setSound: (enabled) => {
+        sound = enabled
+        persistPrefs()
+        tray.updateMenu(trayCallbacks, sound)
+        broadcastState()
+      },
+      reportLowFps: (low) => {
+        if (lowFpsDetected !== low) {
+          lowFpsDetected = low
+          broadcastState()
+        }
+      },
+      clearNoise: () => {
+        noisePool = []
+        broadcastState()
+      },
+      dismissBoot: () => {
+        bootRunToken += 1
+        booted = true
+        webViews.setOverlayPaused(isModalOpen())
+        syncDocking({ force: true })
+        startMagnetWatcher()
+      },
+      rerunBoot: () => void runBootSequence(),
+      windowAction: (win, action) => {
+        if (action === 'quit') {
+          quitCleanly()
+          return
+        }
+        if (!win) return
+        if (action === 'minimize') win.minimize()
+        else if (action === 'maximize') {
+          if (win.isMaximized()) win.unmaximize()
+          else win.maximize()
+        } else if (action === 'close') {
+          hideToTray()
+        }
+      }
+    })
+
     rebuildShellsForDisplays()
-    if (!isSmokeMode) registerShortcuts()
+
+    if (!isSmokeMode) {
+      tray.init(trayCallbacks)
+      tray.updateMenu(trayCallbacks, sound)
+      const scReport = registerBridgeShortcuts({
+        onDeck: (d) => {
+          emitFx({ type: 'warp', label: `甲板 ${d}` })
+          deck = d
+          preset = 'default'
+          focus = null
+          persistPrefs()
+          syncDocking()
+        },
+        onStageIndex: (idx) => {
+          const targetSlot = DECK_SLOTS[deck]?.[idx]
+          if (!targetSlot) return
+          activeStageSlot = { ...activeStageSlot, [deck]: targetSlot }
+          preset = 'default'
+          focus = null
+          emitFx({ type: 'teleport', toSlot: targetSlot })
+          syncDocking()
+          if (NATIVE_SLOTS.includes(targetSlot as NativeSlotId)) {
+            dockEngine.focusSlot(targetSlot as NativeSlotId)
+          }
+        },
+        onRedockAll: () => syncDocking({ force: true }),
+        onRestoreToBridge: () => restoreEverythingToBridge(true),
+        onToggleBridgeVisibility: toggleBridgeVisibility
+      })
+      for (const conflict of scReport.conflicts) {
+        pushNoise('shortcut', `热键占用：${conflict}`, '已被系统或其他程序占用，已安全跳过')
+      }
+    }
 
     screen.on('display-added', () => {
       rebuildShellsForDisplays()
@@ -1139,15 +1335,10 @@ if (!gotLock) {
       rebuildShellsForDisplays()
       syncDocking()
     })
-    screen.on('display-metrics-changed', () => {
-      syncDocking()
-    })
+    screen.on('display-metrics-changed', () => syncDocking())
 
-    const primaryShell = shells[0]
-    if (primaryShell) {
-      primaryShell.win.webContents.once('did-finish-load', () => {
-        void runBootSequence()
-      })
+    if (shells[0]) {
+      shells[0].win.webContents.once('did-finish-load', () => void runBootSequence())
     }
 
     if (!isSmokeMode) {
@@ -1161,18 +1352,22 @@ if (!gotLock) {
   })
 
   app.on('before-quit', () => {
+    quitting = true
     if (magnetInterval) clearInterval(magnetInterval)
     if (gitInterval) clearInterval(gitInterval)
     if (vpnInterval) clearInterval(vpnInterval)
     if (intelInterval) clearInterval(intelInterval)
-    globalShortcut.unregisterAll()
+    unregisterBridgeShortcuts()
+    tray.destroy()
     bridgeServer.stop()
     webViews.destroyAll()
     dockEngine.releaseAll()
   })
 
   app.on('window-all-closed', () => {
-    dockEngine.releaseAll()
-    app.quit()
+    if (quitting || isSmokeMode) {
+      dockEngine.releaseAll()
+      app.quit()
+    }
   })
 }

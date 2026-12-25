@@ -1,16 +1,17 @@
-// 磁力近距回吸判定（纯函数，便于单元测试）
+// 跨格位磁力近距回吸与互换判定（纯函数，便于单元测试与 M7 压力测试）
 import type { NativeSlotId } from '../../shared/types'
 import type { PhysicalRect } from './displays'
 
-export const DEFAULT_MAGNET_RADIUS_DIP = 120
+export const DEFAULT_MAGNET_RADIUS_DIP = 110
 
 export interface MagnetEval {
   slot: NativeSlotId | null
+  kind: 'return' | 'swap' | null
   distanceDip: number
   withinRadius: boolean
 }
 
-/** 计算窗口视觉矩形与目标格位物理矩形之间的最小视觉距离（取左上角与中心点较小值，单位 DIP） */
+/** 计算窗口视觉矩形与目标格位物理矩形之间的最小视觉距离（左上角与中心点取较小值，单位 DIP） */
 export function rectDistanceDip(
   actual: PhysicalRect,
   target: PhysicalRect,
@@ -26,7 +27,6 @@ export function rectDistanceDip(
   return Math.min(cornerDist, centerDist)
 }
 
-/** 判断窗口是否已被拖离原格位（超过 22 DIP 视为拖离） */
 export function isDraggedAway(
   actual: PhysicalRect,
   target: PhysicalRect,
@@ -37,7 +37,6 @@ export function isDraggedAway(
   return Math.hypot(actual.x - target.x, actual.y - target.y) / s > thresholdDip
 }
 
-/** 判断窗口拖动结束时是否落入归属格位的磁吸捕获半径 */
 export function evaluateMagnetSnap(
   homeSlot: NativeSlotId,
   actual: PhysicalRect,
@@ -49,7 +48,48 @@ export function evaluateMagnetSnap(
   const withinRadius = distanceDip <= radiusDip
   return {
     slot: withinRadius ? homeSlot : null,
+    kind: withinRadius ? 'return' : null,
     distanceDip: Math.round(distanceDip),
     withinRadius
+  }
+}
+
+/**
+ * 跨格位磁吸判定：扫描全部当前可见格位，选出半径内最近的格位。
+ * 落回原格位 -> kind='return'；落入相邻其他格位 -> kind='swap'（松手互换格位）。
+ */
+export function evaluateCrossSlotMagnet(
+  draggedSlot: NativeSlotId,
+  actual: PhysicalRect,
+  visibleSlots: Partial<Record<NativeSlotId, PhysicalRect>>,
+  scaleFactor: number,
+  radiusDip = DEFAULT_MAGNET_RADIUS_DIP
+): MagnetEval {
+  let bestSlot: NativeSlotId | null = null
+  let bestDist = Infinity
+
+  for (const [slotId, target] of Object.entries(visibleSlots) as [NativeSlotId, PhysicalRect | undefined][]) {
+    if (!target) continue
+    const d = rectDistanceDip(actual, target, scaleFactor)
+    if (d < bestDist) {
+      bestDist = d
+      bestSlot = slotId
+    }
+  }
+
+  if (!bestSlot || bestDist > radiusDip) {
+    return {
+      slot: null,
+      kind: null,
+      distanceDip: Number.isFinite(bestDist) ? Math.round(bestDist) : 9999,
+      withinRadius: false
+    }
+  }
+
+  return {
+    slot: bestSlot,
+    kind: bestSlot === draggedSlot ? 'return' : 'swap',
+    distanceDip: Math.round(bestDist),
+    withinRadius: true
   }
 }

@@ -29,5 +29,5 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\starbridge.ps
 powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\starbridge.ps1" -Action deck -Deck 2
 
 # 往舰桥共享留言板发一条状态记录
-powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\starbridge.ps1" -Action board -To "写小说" -Text "第 1 卷第 1 章细纲已就绪"
+powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\starbridge.ps1" -Action board -To "主项目" -Text "阶段性方案与验证清单已就绪"
 ```

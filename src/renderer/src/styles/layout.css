@@ -1,0 +1,281 @@
+/* ===================== 主 HUD 框架与顶底栏布局（零核显重载 blur） ===================== */
+.hud-root {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background-image:
+    linear-gradient(var(--grid-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+.hud-root.scanlines::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  background: repeating-linear-gradient(
+    0deg,
+    var(--scanline),
+    var(--scanline) 1px,
+    transparent 1px,
+    transparent 4px
+  );
+}
+
+.hud-box {
+  position: absolute;
+  z-index: 5;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  border-radius: var(--radius-panel);
+  overflow: hidden;
+  box-shadow: var(--panel-shadow);
+  transition: border-color 0.14s ease, box-shadow 0.16s ease;
+}
+
+.hud-box:hover {
+  border-color: var(--border-strong);
+}
+
+.hud-box::before,
+.hud-box::after {
+  content: "";
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.hud-box::before {
+  top: -1px;
+  left: -1px;
+  border-top: 2px solid var(--accent);
+  border-left: 2px solid var(--accent);
+}
+
+.hud-box::after {
+  right: -1px;
+  bottom: -1px;
+  border-right: 2px solid var(--accent);
+  border-bottom: 2px solid var(--accent);
+}
+
+.cad-dim-badge {
+  position: absolute;
+  right: 6px;
+  bottom: 4px;
+  z-index: 4;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: var(--accent);
+  opacity: 0.72;
+  pointer-events: none;
+  background: rgba(5, 20, 48, 0.75);
+  padding: 0 4px;
+  border: 1px solid var(--border);
+}
+
+/* 顶部跑马灯与甲板栏 */
+.ticker-bar {
+  position: absolute;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  background: var(--bar-bg);
+  border-bottom: 1px solid var(--border);
+  -webkit-app-region: drag;
+}
+
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+.brand-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.brand-mark {
+  display: inline-block;
+  text-shadow: 0 0 10px var(--accent);
+}
+
+.mode-pill {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--accent-dim);
+  color: var(--text);
+  font-family: var(--font-mono);
+}
+
+.deck-tabs {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.deck-tab {
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--muted);
+  padding: 3px 8px;
+  border-radius: var(--radius-btn);
+  cursor: pointer;
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: all 0.14s ease;
+}
+
+.deck-tab:hover {
+  color: var(--text);
+  border-color: var(--border);
+  transform: translateY(-1px);
+}
+
+.deck-tab.active {
+  color: #04101f;
+  background: var(--accent);
+  font-weight: 700;
+}
+
+.deck-tab kbd {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  opacity: 0.78;
+}
+
+.ticker-marquee-wrap {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  border-left: 1px solid var(--border);
+  padding-left: 8px;
+  mask-image: linear-gradient(90deg, transparent 0%, #000 4%, #000 94%, transparent 100%);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 4%, #000 94%, transparent 100%);
+}
+
+.ticker-marquee-track {
+  display: inline-flex;
+  align-items: center;
+  gap: 18px;
+  white-space: nowrap;
+  animation: marquee 38s linear infinite;
+}
+
+.ticker-marquee-wrap:hover .ticker-marquee-track {
+  animation-play-state: paused;
+}
+
+.ticker-loading {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+@keyframes marquee {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.ticker-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text);
+  background: none;
+  border: none;
+  cursor: pointer;
+  opacity: 0.88;
+}
+
+.ticker-item:hover {
+  color: var(--accent);
+  opacity: 1;
+}
+
+.ticker-badge {
+  font-size: 9px;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--accent-dim);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+}
+
+.win-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* 底部状态栏 */
+.status-bar {
+  position: absolute;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  background: var(--bar-bg);
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+}
+
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: var(--radius-btn);
+  border: 1px solid var(--border);
+  background: rgba(12, 24, 48, 0.74);
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+  font-size: 11px;
+  transition: border-color 0.14s, background 0.14s;
+}
+
+.status-pill:hover,
+.status-pill.active {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+}
+
+.status-pill .mono {
+  font-family: var(--font-mono);
+}
+
+.preset-group {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.tagline {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

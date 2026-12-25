@@ -1,8 +1,37 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
+import os from 'node:os'
 import path from 'node:path'
-import type { BoardEntry, DeckId, FxEvent, NativeSlotId, SlotId } from '../../shared/types'
+import {
+  NATIVE_SLOTS,
+  type BoardEntry,
+  type BoardStatus,
+  type DeckId,
+  type FxEvent,
+  type NativeSlotId,
+  type SlotId
+} from '../../shared/types'
+
+const MAX_BODY_BYTES = 24 * 1024
+const VALID_NATIVE_SLOTS = new Set<string>(NATIVE_SLOTS)
+const VALID_BOARD_STATUS = new Set<BoardStatus>(['queued', 'pasted', 'running', 'review', 'done'])
+const VALID_BOARD_KINDS = new Set<BoardEntry['kind']>([
+  'dispatch',
+  'continue',
+  'intel',
+  'minutes',
+  'review',
+  'system'
+])
+const VALID_FX_TYPES = new Set<FxEvent['type']>(['beam', 'warp', 'teleport', 'handoff'])
+
+function timingSafeBearerEqual(header: string, expectedToken: string): boolean {
+  const expected = `Bearer ${expectedToken}`
+  const a = crypto.createHash('sha256').update(header).digest()
+  const b = crypto.createHash('sha256').update(expected).digest()
+  return header.length === expected.length && crypto.timingSafeEqual(a, b)
+}
 
 export interface BridgeHandlers {
   getHealth: () => Record<string, unknown>
@@ -26,8 +55,8 @@ export interface BridgeDescriptor {
 }
 
 /**
- * 本地环回派单桥接服务（127.0.0.1 随机端口 + 随机 Bearer 令牌）。
- * 仅对本机有效，令牌写入 %LOCALAPPDATA%\OneBrainBridge\bridge.json，退出自动清理。
+ * 本地环回派单桥接服务（127.0.0.1 随机端口 + 随机 Bearer 令牌 + 24KB 请求体上限 + 枚举白名单）。
+ * 仅对本机有效，令牌写入 %LOCALAPPDATA%\OneBrainBridge\bridge.json（缺省回退系统临时目录，绝不写入仓库），退出自动清理。
  */
 export class LocalBridgeServer {
   private server: http.Server | null = null
@@ -36,7 +65,7 @@ export class LocalBridgeServer {
   private descriptorPath: string
 
   constructor() {
-    const base = process.env.LOCALAPPDATA || process.cwd()
+    const base = process.env.LOCALAPPDATA || os.tmpdir()
     this.descriptorPath = path.join(base, 'OneBrainBridge', 'bridge.json')
   }
 
@@ -57,7 +86,7 @@ export class LocalBridgeServer {
     this.server = http.createServer(async (req, res) => {
       res.setHeader('Content-Type', 'application/json; charset=utf-8')
       const auth = req.headers.authorization || ''
-      if (auth !== `Bearer ${this.token}`) {
+      if (!timingSafeBearerEqual(auth, this.token)) {
         res.statusCode = 401
         res.end(JSON.stringify({ ok: false, error: 'Unauthorized' }))
         return
@@ -66,7 +95,18 @@ export class LocalBridgeServer {
       const url = new URL(req.url || '/', 'http://127.0.0.1')
       const readJson = async <T>(): Promise<T> => {
         const chunks: Buffer[] = []
-        for await (const c of req) chunks.push(c as Buffer)
+        let total = 0
+        for await (const c of req) {
+          const buf = Buffer.isBuffer(c) ? c : Buffer.from(c)
+          total += buf.length
+          if (total > MAX_BODY_BYTES) {
+            const err = new Error('Payload too large')
+            ;(err as Error & { statusCode?: number }).statusCode = 413
+            req.destroy()
+            throw err
+          }
+          chunks.push(buf)
+        }
         const raw = Buffer.concat(chunks).toString('utf-8')
         return (raw ? JSON.parse(raw) : {}) as T
       }
@@ -81,35 +121,43 @@ export class LocalBridgeServer {
           return
         }
         if (req.method === 'POST' && url.pathname === '/board') {
-          const body = await readJson<Omit<BoardEntry, 'id' | 'ts'>>()
+          const body = await readJson<Partial<Omit<BoardEntry, 'id' | 'ts'>>>()
+          const kind = body.kind ?? 'system'
+          const status = body.status ?? 'done'
+          if (!VALID_BOARD_KINDS.has(kind) || !VALID_BOARD_STATUS.has(status)) {
+            res.statusCode = 400
+            res.end(JSON.stringify({ ok: false, error: 'Invalid board kind or status' }))
+            return
+          }
           const entry = handlers.postBoard({
-            from: body.from || 'antigravity',
-            to: body.to || 'bridge',
-            kind: body.kind || 'system',
-            text: body.text || '',
-            status: body.status || 'done',
-            link: body.link
+            from: String(body.from || 'antigravity').slice(0, 48),
+            to: String(body.to || 'bridge').slice(0, 48),
+            kind,
+            text: String(body.text || '').slice(0, 600),
+            status,
+            link: typeof body.link === 'string' && /^https?:\/\//i.test(body.link) ? body.link : undefined
           })
           res.end(JSON.stringify({ ok: true, entry }))
           return
         }
         if (req.method === 'POST' && url.pathname === '/dispatch') {
           const body = await readJson<{
-            to?: NativeSlotId
+            to?: string
             text?: string
             from?: string
             kind?: BoardEntry['kind']
           }>()
-          if (!body.to || !body.text) {
+          if (!body.to || !VALID_NATIVE_SLOTS.has(body.to) || typeof body.text !== 'string' || !body.text.trim()) {
             res.statusCode = 400
-            res.end(JSON.stringify({ ok: false, error: 'Missing to or text' }))
+            res.end(JSON.stringify({ ok: false, error: 'Invalid native slot or empty text' }))
             return
           }
+          const kind = body.kind && VALID_BOARD_KINDS.has(body.kind) ? body.kind : 'dispatch'
           const result = await handlers.dispatch({
-            to: body.to,
+            to: body.to as NativeSlotId,
             text: body.text,
-            from: body.from,
-            kind: body.kind
+            from: typeof body.from === 'string' ? body.from : undefined,
+            kind
           })
           res.end(JSON.stringify(result))
           return
@@ -132,30 +180,33 @@ export class LocalBridgeServer {
             toSlot?: SlotId
             label?: string
           }>()
-          if (body.type) {
+          if (body.type && VALID_FX_TYPES.has(body.type)) {
             handlers.triggerFx({
               type: body.type,
               fromSlot: body.fromSlot,
               toSlot: body.toSlot,
-              label: body.label
+              label: typeof body.label === 'string' ? body.label.slice(0, 80) : undefined
             })
             res.end(JSON.stringify({ ok: true }))
           } else {
             res.statusCode = 400
-            res.end(JSON.stringify({ ok: false, error: 'Missing fx type' }))
+            res.end(JSON.stringify({ ok: false, error: 'Invalid fx type' }))
           }
           return
         }
         res.statusCode = 404
         res.end(JSON.stringify({ ok: false, error: 'Not found' }))
       } catch (err) {
-        res.statusCode = 500
-        res.end(
-          JSON.stringify({
-            ok: false,
-            error: err instanceof Error ? err.message : String(err)
-          })
-        )
+        const code = (err as Error & { statusCode?: number })?.statusCode
+        if (!res.writableEnded) {
+          res.statusCode = code ?? (err instanceof SyntaxError ? 400 : 500)
+          res.end(
+            JSON.stringify({
+              ok: false,
+              error: err instanceof Error ? err.message : String(err)
+            })
+          )
+        }
       }
     })
 

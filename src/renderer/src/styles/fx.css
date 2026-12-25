@@ -1,0 +1,258 @@
+/* ===================== 科幻微交互、双环磁吸锁定、3D 倾斜与伴飞光标 ===================== */
+.starfield-canvas,
+.cursor-trail-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.starfield-canvas {
+  z-index: 0;
+}
+
+.cursor-trail-canvas {
+  z-index: 95;
+}
+
+.astro-cursor {
+  position: fixed;
+  top: -18px;
+  left: -18px;
+  width: 38px;
+  height: 42px;
+  z-index: 99;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.16s ease;
+  filter: drop-shadow(0 0 6px var(--accent));
+  will-change: transform;
+}
+
+.astro-cursor.show {
+  opacity: 1;
+}
+
+.spin-slow {
+  animation: spin 4.2s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* High 档 3D 倾斜卡片与局部高光（仅 hover 升层，避免 3K 屏静态显存常驻） */
+.tilt-card {
+  position: relative;
+  transform: perspective(640px) rotateX(var(--tilt-rx, 0deg)) rotateY(var(--tilt-ry, 0deg));
+  transition: transform 0.14s ease-out, border-color 0.14s ease;
+}
+
+.tilt-card:hover {
+  will-change: transform;
+}
+
+.tilt-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  border-radius: inherit;
+  background: radial-gradient(
+    circle at var(--sheen-x, 50%) var(--sheen-y, 50%),
+    rgba(255, 255, 255, 0.13),
+    transparent 58%
+  );
+  transition: opacity 0.18s ease;
+}
+
+.tilt-card:hover::after {
+  opacity: 1;
+}
+
+/* 聚焦格位静态精准高亮（禁止无限 box-shadow 关键帧重绘，护航 2GB 核显） */
+.hud-box.slot-focused {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent), 0 0 18px rgba(56, 189, 248, 0.26);
+}
+
+/* Low 档动效彻底关闭所有无限 CSS 动画 */
+[data-fx="low"] .ticker-marquee-track,
+[data-fx="low"] .spin-slow,
+[data-fx="low"] .magnet-ring {
+  animation: none !important;
+}
+
+/* 跨格位磁吸双环锁定（青色归位 / 金色互换） */
+.hud-box.magnet-return {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent), 0 0 28px rgba(56, 189, 248, 0.45);
+}
+
+.hud-box.magnet-swap {
+  border-color: var(--swap-gold);
+  box-shadow: 0 0 0 2px var(--swap-gold), 0 0 30px rgba(251, 191, 36, 0.48);
+}
+
+.magnet-lock-stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 110px;
+}
+
+.magnet-ring {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.magnet-ring.outer {
+  width: 96px;
+  height: 96px;
+  border: 1.5px dashed var(--accent);
+  opacity: 0.65;
+  animation: spin 5.5s linear infinite;
+}
+
+.magnet-ring.inner {
+  width: 68px;
+  height: 68px;
+  border: 1.5px solid var(--accent);
+  border-top-color: transparent;
+  border-bottom-color: transparent;
+  opacity: 0.85;
+  animation: spin-rev 3.2s linear infinite;
+}
+
+.magnet-lock-stage.swap .magnet-ring.outer,
+.magnet-lock-stage.swap .magnet-ring.inner {
+  border-color: var(--swap-gold);
+}
+
+.magnet-lock-stage.swap .magnet-ring.inner {
+  border-top-color: transparent;
+  border-bottom-color: transparent;
+}
+
+@keyframes spin-rev {
+  to {
+    transform: rotate(-360deg);
+  }
+}
+
+.magnet-banner {
+  position: relative;
+  z-index: 2;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--accent);
+  background: rgba(6, 15, 32, 0.92);
+  color: var(--accent);
+  font-weight: 700;
+  font-size: 12px;
+  box-shadow: 0 0 18px rgba(56, 189, 248, 0.35);
+}
+
+.magnet-banner.swap {
+  border-color: var(--swap-gold);
+  color: var(--swap-gold);
+  box-shadow: 0 0 20px rgba(251, 191, 36, 0.4);
+}
+
+/* 顶部悬浮缩回星桥胶囊（?pill=1） */
+.return-pill-wrap {
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.return-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid #38bdf8;
+  background: rgba(6, 14, 30, 0.95);
+  color: #e2f1ff;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.58);
+}
+
+.return-pill-btn:hover {
+  background: #38bdf8;
+  color: #04101f;
+}
+
+.return-pill-btn kbd {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  opacity: 0.85;
+}
+
+/* 全屏穿透特效层（?overlay=1） */
+.fx-overlay-root {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background: transparent;
+}
+
+.fx-overlay-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.handoff-toast {
+  position: fixed;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: rgba(6, 14, 30, 0.94);
+  border: 1px solid #38bdf8;
+  box-shadow: 0 0 24px rgba(56, 189, 248, 0.45);
+  color: #e2f1ff;
+  font-weight: 600;
+  font-size: 12px;
+  animation: handoff-pop 0.95s ease forwards;
+}
+
+.handoff-icons {
+  font-size: 16px;
+}
+
+@keyframes handoff-pop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -35%) scale(0.8);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.04);
+  }
+  80% {
+    opacity: 1;
+    transform: translate(-50%, -52%) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -68%) scale(0.95);
+  }
+}

@@ -1,13 +1,14 @@
 import type { AppEntry } from '../config'
-import type { DockInfo, LayoutResult, NativeSlotId } from '../../shared/types'
+import type { DockInfo, LayoutResult, MagnetPreview, NativeSlotId } from '../../shared/types'
 import { dipSlotToPhysical, type PhysicalRect } from './displays'
-import { evaluateMagnetSnap, isDraggedAway } from './magnet'
+import { evaluateCrossSlotMagnet, isDraggedAway } from './magnet'
 import {
   animateWindowToRect,
   clearWindowOwner,
   dockWindowRect,
   enumTopLevelWindows,
   focusWindow,
+  getClientSize,
   getVisibleFrameRect,
   getWindowRect,
   isLeftMouseDown,
@@ -32,11 +33,14 @@ export interface ManagedWindow {
   lastTarget: PhysicalRect | null
   lastScale: number
   dragging: boolean
+  lastClientKey: string
+  lastD3dSyncAt: number
 }
 
 export interface MagnetTickResult {
-  magnetTarget: NativeSlotId | null
+  magnet: MagnetPreview
   snappedSlot: NativeSlotId | null
+  swappedPair: [NativeSlotId, NativeSlotId] | null
   hasMaximizedApp: boolean
   changed: boolean
 }
@@ -111,9 +115,10 @@ export function matchWindowsToSlots(
 
 export class DockEngine {
   private managed = new Map<NativeSlotId, ManagedWindow>()
+  private visibleTargets = new Map<NativeSlotId, { phys: PhysicalRect; scale: number }>()
   private shellHwnds = new Set<number>()
   private lastMouseDown = false
-  private magnetTarget: NativeSlotId | null = null
+  private lastMagnet: MagnetPreview = { targetSlot: null, draggedSlot: null, kind: null }
 
   registerShellHwnd(hwnd: number): void {
     if (hwnd) this.shellHwnds.add(hwnd)
@@ -145,7 +150,6 @@ export class DockEngine {
     const out: Partial<Record<NativeSlotId, ManagedWindow>> = {}
     for (const [slot, win] of Object.entries(matched) as [NativeSlotId, NativeWindowInfo][]) {
       const prev = this.managed.get(slot)
-      // 确保彻底解除任何旧版遗留的跨进程 Owner
       clearWindowOwner(win.hwnd)
       const entry: ManagedWindow = {
         slot,
@@ -156,7 +160,9 @@ export class DockEngine {
         attach: prev?.hwnd === win.hwnd ? prev.attach : 'snapped',
         lastTarget: prev?.hwnd === win.hwnd ? prev.lastTarget : null,
         lastScale: prev?.hwnd === win.hwnd ? prev.lastScale : 1,
-        dragging: prev?.hwnd === win.hwnd ? prev.dragging : false
+        dragging: prev?.hwnd === win.hwnd ? prev.dragging : false,
+        lastClientKey: prev?.hwnd === win.hwnd ? prev.lastClientKey : '',
+        lastD3dSyncAt: prev?.hwnd === win.hwnd ? prev.lastD3dSyncAt : 0
       }
       this.managed.set(slot, entry)
       out[slot] = entry
@@ -164,10 +170,6 @@ export class DockEngine {
     return out
   }
 
-  /**
-   * 将当前布局应用到原生窗口（零 Owner、不抢用户自由拖出或最大化的窗口）。
-   * force=true 时（点「重吸」或 Ctrl+Shift+R / Ctrl+Shift+Z）会把自由/最大化窗口一并平滑归位。
-   */
   applyLayout(
     apps: Record<string, AppEntry>,
     shells: Array<{
@@ -181,14 +183,14 @@ export class DockEngine {
     const { force = false, suppressRaise = false } = options
     this.scan(apps)
 
-    const visibleSlots = new Map<NativeSlotId, { phys: PhysicalRect; scale: number }>()
+    this.visibleTargets.clear()
     for (const s of shells) {
       for (const [slotId, rect] of Object.entries(s.layout.slots)) {
         if (!rect) continue
         const nativeSlot = slotId as NativeSlotId
         const isNative = Object.values(apps).some((a) => a.slot === nativeSlot)
         if (!isNative) continue
-        visibleSlots.set(nativeSlot, {
+        this.visibleTargets.set(nativeSlot, {
           phys: dipSlotToPhysical(rect, s.originDip, s.scaleFactor),
           scale: s.scaleFactor
         })
@@ -199,7 +201,7 @@ export class DockEngine {
 
     for (const app of Object.values(apps)) {
       const slot = app.slot
-      const target = visibleSlots.get(slot)
+      const target = this.visibleTargets.get(slot)
       const managed = this.getManaged(slot)
 
       if (!managed) {
@@ -222,12 +224,11 @@ export class DockEngine {
         managed.dragging = false
       }
 
-      // 尊重用户单独最大化或远距拖出（除非强制重吸）
       if (!force && managed.attach === 'free') {
         statuses[slot] = {
           status: 'free',
           title: managed.title,
-          detail: '已自由脱壳（拖近此框自动磁吸，或点「吸回」）'
+          detail: '已自由脱壳（拖近任意格位自动磁吸，或点「吸回」）'
         }
         continue
       }
@@ -236,7 +237,7 @@ export class DockEngine {
         statuses[slot] = {
           status: 'maximized',
           title: managed.title,
-          detail: '原生全屏放大中（按 Ctrl+Shift+Z 或点顶部胶囊缩回星桥）'
+          detail: '原生全屏放大中（按 Ctrl+Alt+Z 或点顶部胶囊缩回星桥）'
         }
         continue
       }
@@ -269,30 +270,59 @@ export class DockEngine {
     return statuses
   }
 
+  /** 隐藏到托盘或最小化时重置拖拽/磁吸状态，防止后台幽灵吸回 */
+  resetDragState(): void {
+    this.lastMouseDown = false
+    this.lastMagnet = { targetSlot: null, draggedSlot: null, kind: null }
+    for (const m of this.managed.values()) {
+      m.dragging = false
+    }
+  }
+
+  getHwnd(slot: NativeSlotId): number | undefined {
+    return this.getManaged(slot)?.hwnd
+  }
+
+  private maybeSyncD3d(m: ManagedWindow, now: number): void {
+    const sz = getClientSize(m.hwnd)
+    const key = sz ? `${sz.w}x${sz.h}` : ''
+    if (key && key !== m.lastClientKey) {
+      m.lastClientKey = key
+      m.lastD3dSyncAt = now
+      syncChromiumD3dChild(m.hwnd)
+    } else if (now - m.lastD3dSyncAt > 2500) {
+      m.lastD3dSyncAt = now
+      syncChromiumD3dChild(m.hwnd)
+    }
+  }
+
   /**
-   * 磁吸巡检（每 150ms 调用，只读 2~4 个可见 HWND，<0.1% CPU）：
-   * - 检测用户拖动离位 -> 靠近格位 120 DIP 内亮起磁力提示；松手时在半径内平滑磁吸回位，在半径外转为自由脱壳；
-   * - 检测原生最大化 -> 自动切换 maximized 状态并触发顶部「缩回星桥」胶囊；用户还原时自动接回格位。
+   * 磁吸巡检（每 150ms 调用，支持归位回吸 + 跨格位互换上报 + 远距自由脱壳 + 节流 D3D 画布自愈）。
+   * 注意：跨格互换只返回 swappedPair，由主进程交换布局槽位坐标置换表，永远保持 this.managed 以应用身份索引。
    */
   async tickMagnet(): Promise<MagnetTickResult> {
+    const now = Date.now()
     const mouseDown = isLeftMouseDown()
     const justReleased = this.lastMouseDown && !mouseDown
     this.lastMouseDown = mouseDown
 
-    let nextMagnetTarget: NativeSlotId | null = null
+    let nextMagnet: MagnetPreview = { targetSlot: null, draggedSlot: null, kind: null }
     let snappedSlot: NativeSlotId | null = null
+    let swappedPair: [NativeSlotId, NativeSlotId] | null = null
     let hasMaximizedApp = false
     let changed = false
 
-    for (const m of this.managed.values()) {
+    const visibleMap: Partial<Record<NativeSlotId, PhysicalRect>> = {}
+    for (const [k, v] of this.visibleTargets.entries()) visibleMap[k] = v.phys
+
+    for (const m of [...this.managed.values()]) {
       if (!isWindowValid(m.hwnd) || !m.lastTarget) continue
       if (isWindowMinimized(m.hwnd)) continue
 
-      // 1. 最大化状态检测（同时自动修复豆包等应用全屏后 D3D 渲染画布不跟随撑满的问题）
       const maxed = isWindowMaximized(m.hwnd)
       if (maxed) {
         hasMaximizedApp = true
-        syncChromiumD3dChild(m.hwnd)
+        this.maybeSyncD3d(m, now)
         if (m.attach !== 'maximized') {
           m.attach = 'maximized'
           m.dragging = false
@@ -307,9 +337,8 @@ export class DockEngine {
         continue
       }
 
-      // 在位正常态也静默巡检 D3D 子画布尺寸偏差（零开销、确保豆包永远严丝合缝铺满）
       if (!mouseDown && m.attach === 'snapped') {
-        syncChromiumD3dChild(m.hwnd)
+        this.maybeSyncD3d(m, now)
       }
 
       const actual = getVisibleFrameRect(m.hwnd) ?? getWindowRect(m.hwnd)
@@ -320,22 +349,26 @@ export class DockEngine {
       if (mouseDown) {
         if (away || m.attach === 'free') {
           m.dragging = true
-          const ev = evaluateMagnetSnap(m.slot, actual, m.lastTarget, m.lastScale)
-          if (ev.withinRadius && away) {
-            nextMagnetTarget = m.slot
+          const ev = evaluateCrossSlotMagnet(m.slot, actual, visibleMap, m.lastScale, 110)
+          if (ev.withinRadius && ev.slot && (away || ev.kind === 'swap')) {
+            nextMagnet = { targetSlot: ev.slot, draggedSlot: m.slot, kind: ev.kind }
           }
         }
       } else if (justReleased && m.dragging) {
         m.dragging = false
-        const ev = evaluateMagnetSnap(m.slot, actual, m.lastTarget, m.lastScale)
-        if (ev.withinRadius) {
-          // 靠近对应框 -> 磁力平滑吸回！
-          m.attach = 'snapped'
-          await animateWindowToRect(m.hwnd, m.lastTarget)
-          snappedSlot = m.slot
-          changed = true
+        const ev = evaluateCrossSlotMagnet(m.slot, actual, visibleMap, m.lastScale, 110)
+        if (ev.withinRadius && ev.slot) {
+          if (ev.kind === 'swap' && ev.slot !== m.slot && visibleMap[ev.slot]) {
+            m.attach = 'snapped'
+            swappedPair = [m.slot, ev.slot]
+            changed = true
+          } else {
+            m.attach = 'snapped'
+            await animateWindowToRect(m.hwnd, m.lastTarget)
+            snappedSlot = m.slot
+            changed = true
+          }
         } else if (away) {
-          // 拖远了 -> 自动变为自由窗口，星桥不再抢夺
           if (m.attach !== 'free') {
             m.attach = 'free'
             changed = true
@@ -344,15 +377,17 @@ export class DockEngine {
       }
     }
 
-    if (nextMagnetTarget !== this.magnetTarget) {
-      this.magnetTarget = nextMagnetTarget
+    if (
+      nextMagnet.targetSlot !== this.lastMagnet.targetSlot ||
+      nextMagnet.kind !== this.lastMagnet.kind
+    ) {
+      this.lastMagnet = nextMagnet
       changed = true
     }
 
-    return { magnetTarget: nextMagnetTarget, snappedSlot, hasMaximizedApp, changed }
+    return { magnet: nextMagnet, snappedSlot, swappedPair, hasMaximizedApp, changed }
   }
 
-  /** 将所有当前已吸附且可见的窗口轻柔置顶于外壳之上（不抢焦点、不碰自由/最大化窗） */
   raiseSnappedVisible(): void {
     for (const m of this.managed.values()) {
       if (m.attach === 'snapped' && m.lastTarget && isWindowValid(m.hwnd) && !isWindowMinimized(m.hwnd)) {
@@ -361,7 +396,6 @@ export class DockEngine {
     }
   }
 
-  /** 将指定格位磁吸回位 */
   async snapSlotBack(slot: NativeSlotId): Promise<boolean> {
     const m = this.getManaged(slot)
     if (!m || !m.lastTarget) return false

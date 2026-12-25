@@ -43,14 +43,14 @@ describe('settings（雷达本地覆盖 / 子项目顺序持久化 / Obsidian �
         tmp,
         [
           { name: '星桥', path: tmp },
-          { name: '清清公开仓', path: 'D:\\demo\\public' }
+          { name: '公开资料示例仓', path: 'D:\\demo\\public' }
         ],
         'TEST-HOST'
       )
       const saved = JSON.parse(fs.readFileSync(path.join(tmp, 'config.local.json'), 'utf-8'))
       expect(saved.repos).toEqual([
         { name: '星桥', path: '.' },
-        { name: '清清公开仓', path: 'D:\\demo\\public' }
+        { name: '公开资料示例仓', path: 'D:\\demo\\public' }
       ])
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true })
@@ -66,12 +66,12 @@ describe('settings（雷达本地覆盖 / 子项目顺序持久化 / Obsidian �
         JSON.stringify({
           vaults: {
             v1: { path: 'D:\\OneBrain' },
-            v2: { path: 'D:\\工作\\写作' }
+            v2: { path: 'D:\\demo\\notes' }
           }
         })
       )
-      const vaults = discoverObsidianVaults(['D:\\OneBrain', 'D:\\工作\\IP内容版本2'], tmp)
-      expect(vaults.map((v) => v.name)).toEqual(['OneBrain', 'IP内容版本2', '写作'])
+      const vaults = discoverObsidianVaults(['D:\\OneBrain', 'D:\\demo\\studio-vault'], tmp)
+      expect(vaults.map((v) => v.name)).toEqual(['OneBrain', 'studio-vault', 'notes'])
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true })
     }

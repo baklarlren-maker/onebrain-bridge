@@ -51,7 +51,7 @@ TERMS: list[tuple[str, str, str, str, str, int, str, str]] = [
     ("AI 编排与多智能体调度", "智能体技能包", "Agent Skill / Plugin", "给反重力安装的可复用能力包，让它听懂「派给豆包：……」并自动调起星桥接口。", "antigravity-plugin/", 5, "P2 规划", "https://antigravity.google/docs/plugins"),
     ("AI 编排与多智能体调度", "多模型并行对比", "Multi-Model Side-by-Side", "豆包、Gemini、反重力同屏并排，各自保留原生模型选择和历史会话切换。", "甲板① AI 指挥区", 5, "P1 已落地", "https://ai.google.dev/gemini-api/docs"),
     ("AI 编排与多智能体调度", "剪贴板无痕注入", "Clipboard-Safe Paste Injection", "先备份你原本复制的内容→写入派单文本→模拟 Ctrl+V→立刻还原原剪贴板，不丢数据。", "P2 豆包/Gemini 派单", 4, "P2 规划", "https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput"),
-    ("AI 编排与多智能体调度", "项目上下文一键注入", "Context Hydrator", "点击「写小说 / 清清 IP」卡片的【立即继续】，自动带入最新提交与进度文件指令。", "右侧项目进度卡【立即继续】", 5, "P2 规划", "https://git-scm.com/docs/git-log"),
+    ("AI 编排与多智能体调度", "项目上下文一键注入", "Context Hydrator", "点击各子项目卡片的【立即继续】，自动带入最新提交与进度文件指令。", "右侧项目进度卡【立即继续】", 5, "v4 已落地", "https://git-scm.com/docs/git-log"),
     ("AI 编排与多智能体调度", "交接协议", "Agent Handoff", "总控把整理好的背景和子目标交棒给另一个引擎执行，并配视觉握手反馈。", "派单完成交接闭环", 4, "P2/P3 规划", "https://antigravity.google/docs/getting-started"),
     ("AI 编排与多智能体调度", "扩展槽位", "Extensible Agent Slot", "预留的小框位，后续接入 Claude/Coda/新 Agent 时无需推翻布局即可插拔。", "右侧迷你切换小框", 4, "P1 占位 / P2 互换", "https://antigravity.google/docs/mcp"),
     ("AI 编排与多智能体调度", "指令模板库", "Prompt Macro / Quick Command", "把高频固定操作封装成一键按钮，避免每次重复打大段提示词。", "操作指引与继续推进按钮", 4, "P2 规划", "https://antigravity.google/docs/skills"),
@@ -60,7 +60,7 @@ TERMS: list[tuple[str, str, str, str, str, int, str, str]] = [
     ("AI 编排与多智能体调度", "共享任务留言板", "Shared Message Board", "所有 AI 引擎和项目共用一块异步留言板留痕派单、状态与产物，彻底避免多窗口失忆。", "P2 舰桥公共任务板 (board.jsonl)", 5, "P2 落地", "https://metr.org/"),
 
     # 4. 知识库与 Git 同步链路 (12)
-    ("知识库与 Git 同步链路", "多库知识空间", "Multi-Vault Knowledge Base", "Obsidian 同时维护 OneBrain、写作、清清 IP 等多个独立库，支持一键切换打开。", "Obsidian 格位与 URI 唤起", 5, "P1 停靠 / P2 切库", "https://help.obsidian.md/Extending+Obsidian/Obsidian+URI"),
+    ("知识库与 Git 同步链路", "多库知识空间", "Multi-Vault Knowledge Base", "Obsidian 同时维护多个独立知识库，支持在格位右上角一键下拉切换打开。", "Obsidian 格位与 URI 唤起", 5, "v4 已落地", "https://help.obsidian.md/Extending+Obsidian/Obsidian+URI"),
     ("知识库与 Git 同步链路", "单一事实来源", "Single Source of Truth (SSOT)", "每份资料只在一处权威保存（纪要留飞书、代码留 Git、知识沉淀留库），绝不乱拷贝冲突。", "全链路存储红线", 5, "设计原则", "https://en.wikipedia.org/wiki/Single_source_of_truth"),
     ("知识库与 Git 同步链路", "机器可读仓库状态", "Git Porcelain v2 Status", "用标准化格式只读解析分支、待推送(↑)、待拉取(↓)、未提交(✎)，不改仓库任何文件。", "src/main/git/status.ts", 5, "P1 已落地", "https://git-scm.com/docs/git-status"),
     ("知识库与 Git 同步链路", "领先 / 落后提交数", "Ahead / Behind Count", "直观显示本地有几个提交还没推上 GitHub（↑）、远端有几个提交还没拉下来（↓）。", "底栏 Git 角标 & 项目卡", 5, "P1 已落地", "https://git-scm.com/docs/git-status"),
@@ -68,8 +68,8 @@ TERMS: list[tuple[str, str, str, str, str, int, str, str]] = [
     ("知识库与 Git 同步链路", "双轨知识视图", "Dual-Surface Feishu Split", "飞书拆两处：网页版嵌入看知识库，原生桌面窗吸附看妙记，避免单窗口互相挤占。", "甲板② 知识库 + 甲板④ 妙记", 5, "P1 规划 / P2 网页视图", "https://open.feishu.cn/document/common-capabilities/applink-protocol/overview"),
     ("知识库与 Git 同步链路", "深链接协议", "URI Scheme / AppLink", "用 obsidian:// 或 feishu:// 专属网址直达某个具体库、笔记或妙记页面。", "桌面「飞书妙记」与 Obsidian 切库", 4, "P1/P2 落地", "https://help.obsidian.md/Extending+Obsidian/Obsidian+URI"),
     ("知识库与 Git 同步链路", "工作流脉络图", "Workflow Topology Diagram", "用可视化节点连线浓缩展示「输入→总控→AI 引擎→知识库→发布」整条链路。", "右侧「说明 + 脉络」部件", 4, "P1 文档 / P2 渲染", "https://mermaid.js.org/"),
-    ("知识库与 Git 同步链路", "本地证据层读取", "Local Artifact Telemetry", "直接读写作库 README 路线图/00-Inbox、清清库 log.md/_index.md 算出真实进展。", "P2 项目进度卡深化", 4, "P2 规划", "https://nodejs.org/api/fs.html"),
-    ("知识库与 Git 同步链路", "协同总仓演进", "OneBrain Monorepo / Hub", "未来把写作、清清 IP、星桥等子仓库纳入 OneBrain 统一协作版图的演进路线。", "公开库 onebrain-bridge", 4, "长期演进", "https://docs.github.com/en/repositories"),
+    ("知识库与 Git 同步链路", "本地证据层读取", "Local Artifact Telemetry", "直接只读解析子仓库 README 路线图、00-Inbox、log.md / _index.md 算出真实进展。", "项目进度卡实时遥测", 4, "v4 已落地", "https://nodejs.org/api/fs.html"),
+    ("知识库与 Git 同步链路", "协同总仓演进", "OneBrain Monorepo / Hub", "支持将多个独立子项目、知识库与脚本纳入 OneBrain 统一指挥面板的演进路线。", "公开库 onebrain-bridge", 4, "长期演进", "https://docs.github.com/en/repositories"),
     ("知识库与 Git 同步链路", "忽略敏感追踪", "Gitignore Boundary", "通过 .gitignore 把本机配置、状态缓存、密钥挡在提交之外，公开仓库零泄露。", ".gitignore", 5, "P1 已落地", "https://git-scm.com/docs/gitignore"),
     ("知识库与 Git 同步链路", "项目隔离原则", "Workspace Isolation", "不同长期项目目录、会话与仓库严格分轨，星桥只做可视化聚合不混写文件内容。", "多仓库独立配置", 5, "设计原则", "https://docs.github.com/en/repositories"),
 

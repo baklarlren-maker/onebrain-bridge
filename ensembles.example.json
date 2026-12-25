@@ -1,0 +1,84 @@
+[
+  {
+    "id": "command",
+    "name": "反重力 · 总控编队",
+    "shortLabel": "反重力总控",
+    "role": "main",
+    "description": "Main Ensemble · 统筹思考、拆解任务与跨引擎调度",
+    "targetSlot": "command",
+    "deck": 1,
+    "action": "dispatch"
+  },
+  {
+    "id": "doubao",
+    "name": "豆包 · 专职编队",
+    "shortLabel": "豆包",
+    "role": "specialist",
+    "description": "中文对话、角色创作与视觉方案（HITL 粘贴确认）",
+    "targetSlot": "doubao",
+    "deck": 1,
+    "action": "dispatch"
+  },
+  {
+    "id": "gemini",
+    "name": "Gemini · 专职编队",
+    "shortLabel": "Gemini",
+    "role": "specialist",
+    "description": "超长上下文、多模态资料梳理与独立交叉审稿",
+    "targetSlot": "gemini",
+    "deck": 1,
+    "action": "dispatch"
+  },
+  {
+    "id": "antigravity2",
+    "name": "反重力 2 · 专职编队",
+    "shortLabel": "反重力2",
+    "role": "specialist",
+    "description": "独立子会话、并行实验与 M8 红蓝对抗审稿",
+    "targetSlot": "antigravity2",
+    "deck": 1,
+    "action": "dispatch"
+  },
+  {
+    "id": "shared-transcript",
+    "name": "逐字稿提炼",
+    "shortLabel": "逐字稿提炼",
+    "role": "shared",
+    "description": "Shared Ensemble · 对应 METR Transcript Explainer：唤起妙记并输出 3 句结论+行动项",
+    "targetSlot": "feishuMinutes",
+    "deck": 4,
+    "action": "minutes",
+    "promptTemplate": "【共享编队 · 逐字稿提炼】请读取最近一条飞书妙记逐字稿，删掉口水话，输出：① 3 条核心结论；② 可直接执行的下一步清单（带负责人与验收线）；③ 待澄清疑问。"
+  },
+  {
+    "id": "shared-ranking",
+    "name": "情报价值排序",
+    "shortLabel": "情报评级",
+    "role": "shared",
+    "description": "Shared Ensemble · 对应 METR Case Ranking：重跑 6 路雷达并呈报 Top 3 高价值情报",
+    "targetSlot": "command",
+    "deck": 3,
+    "action": "radar"
+  },
+  {
+    "id": "shared-grader",
+    "name": "质检与去 AI 味",
+    "shortLabel": "M8 审稿质检",
+    "role": "shared",
+    "description": "Shared Ensemble · 对应 METR Grader：一键生成 M8 苛刻审稿指令并送往独立 AI 挑刺",
+    "targetSlot": "gemini",
+    "deck": 1,
+    "action": "m8-review",
+    "promptTemplate": "【共享编队 · M8 独立苛刻审稿】请忘记你是助手，严禁夸奖。逐条揪出以下成品的逻辑漏洞、数据瞎编风险、AI 腔套话与遗漏边界，按【P0 必改 / P1 建议改】输出可直接替换的改法：\n"
+  },
+  {
+    "id": "shared-git",
+    "name": "Git 同步与零泄露核验",
+    "shortLabel": "Git 同步",
+    "role": "shared",
+    "description": "Shared Ensemble · 巡检全部子项目待推送/待拉取状态并汇总同步计划",
+    "targetSlot": "command",
+    "deck": 2,
+    "action": "git-check"
+  }
+]

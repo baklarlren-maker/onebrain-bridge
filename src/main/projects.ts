@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -21,7 +22,7 @@ function countMdFiles(dir: string): number {
 }
 
 function extractStageSummary(repoPath: string): { summary?: string; inboxCount?: number } {
-  // 1. 写小说仓库（ethnos-saga）：读 00-Inbox 数量 + README 路线图段落
+  // 1. 长篇写作 / 知识库结构：读 00-Inbox 数量 + README 路线图段落
   const inboxDir = path.join(repoPath, '00-Inbox')
   const hasNovelStructure = fs.existsSync(inboxDir) || fs.existsSync(path.join(repoPath, '02-Manuscript'))
   if (hasNovelStructure) {
@@ -40,12 +41,12 @@ function extractStageSummary(repoPath: string): { summary?: string; inboxCount?:
     return { summary, inboxCount }
   }
 
-  // 2. 清清 IP 私有库（IP内容版本2）：读 log.md 最新条 + inbox 待处理
+  // 2. 内容生产工坊结构（含 log.md / _index.md / inbox）
   const logFile = path.join(repoPath, 'log.md')
   const ipInbox = path.join(repoPath, 'inbox')
   if (fs.existsSync(logFile) || fs.existsSync(path.join(repoPath, '_index.md'))) {
     const inboxCount = fs.existsSync(ipInbox) ? countMdFiles(ipInbox) : undefined
-    let summary = '清清 IP 全链路内容工坊'
+    let summary = '全链路内容生产工作区'
     if (fs.existsSync(logFile)) {
       try {
         const lines = fs
@@ -67,13 +68,13 @@ function extractStageSummary(repoPath: string): { summary?: string; inboxCount?:
   if (fs.existsSync(pkgPath) && fs.existsSync(path.join(repoPath, 'config.example.json'))) {
     try {
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')) as { version?: string }
-      return { summary: `v${pkg.version ?? '0.1.0'} · P1~P3 已落地，零冲突磁吸运行中` }
+      return { summary: `v${pkg.version ?? '0.1.0'} · v4 跨格磁吸与 METR 编队运行中` }
     } catch {
-      return { summary: 'P1~P3 全链路已落地' }
+      return { summary: 'v4 全链路已就绪' }
     }
   }
 
-  // 4. 清清公开资料仓：读 README 摘要
+  // 4. 通用仓库：读 README 首标题
   const readmePath = path.join(repoPath, 'README.md')
   if (fs.existsSync(readmePath)) {
     try {
@@ -91,9 +92,11 @@ function extractStageSummary(repoPath: string): { summary?: string; inboxCount?:
   return {}
 }
 
-export async function scanProjectCard(repo: RepoEntry, idx: number): Promise<ProjectCardData> {
-  const id = `proj-${idx}`
-  const vaultName = path.basename(repo.path)
+export async function scanProjectCard(repo: RepoEntry, _idx: number): Promise<ProjectCardData> {
+  const normPath = path.resolve(repo.path).toLowerCase()
+  const id = `proj-${crypto.createHash('sha1').update(normPath).digest('hex').slice(0, 8)}`
+  const hasObsidianVault = fs.existsSync(path.join(repo.path, '.obsidian'))
+  const vaultName = hasObsidianVault ? path.basename(repo.path) : undefined
   const continuePrompt = `请读取【${repo.name}】（路径：${repo.path}）的最新提交、工作区状态和进度文件，用 3 条要点总结当前进展，并立即给出下一步可执行方案准备推进。`
 
   if (!fs.existsSync(repo.path)) {
