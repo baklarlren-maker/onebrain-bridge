@@ -1,0 +1,291 @@
+// Windows user32 / dwmapi / kernel32 绑定（基于 koffi，零原生编译）
+import path from 'node:path'
+import koffi from 'koffi'
+import type { PhysicalRect } from './displays'
+
+export interface NativeWindowInfo {
+  hwnd: number
+  pid: number
+  processName: string
+  exePath: string
+  title: string
+  className: string
+  rect: PhysicalRect
+  minimized: boolean
+  maximized: boolean
+}
+
+const RECT = koffi.struct('RECT', {
+  left: 'long',
+  top: 'long',
+  right: 'long',
+  bottom: 'long'
+})
+
+const user32 = koffi.load('user32.dll')
+const kernel32 = koffi.load('kernel32.dll')
+const dwmapi = koffi.load('dwmapi.dll')
+
+const EnumWindowsProc = koffi.proto('bool __stdcall EnumWindowsProc(uintptr_t hwnd, intptr_t lParam)')
+
+const EnumWindows = user32.func('bool __stdcall EnumWindows(EnumWindowsProc *lpEnumFunc, intptr_t lParam)')
+const IsWindow = user32.func('bool __stdcall IsWindow(uintptr_t hwnd)')
+const IsWindowVisible = user32.func('bool __stdcall IsWindowVisible(uintptr_t hwnd)')
+const IsIconic = user32.func('bool __stdcall IsIconic(uintptr_t hwnd)')
+const IsZoomed = user32.func('bool __stdcall IsZoomed(uintptr_t hwnd)')
+const GetWindowTextLengthW = user32.func('int __stdcall GetWindowTextLengthW(uintptr_t hwnd)')
+const GetWindowTextW = user32.func('int __stdcall GetWindowTextW(uintptr_t hwnd, _Out_ uint16_t *buf, int maxCount)')
+const GetClassNameW = user32.func('int __stdcall GetClassNameW(uintptr_t hwnd, _Out_ uint16_t *buf, int maxCount)')
+const GetWindowThreadProcessId = user32.func(
+  'uint32_t __stdcall GetWindowThreadProcessId(uintptr_t hwnd, _Out_ uint32_t *lpdwProcessId)'
+)
+const GetWindowRectRaw = user32.func('bool __stdcall GetWindowRect(uintptr_t hwnd, _Out_ RECT *lpRect)')
+const SetWindowPos = user32.func(
+  'bool __stdcall SetWindowPos(uintptr_t hwnd, uintptr_t hwndInsertAfter, int x, int y, int cx, int cy, uint32_t uFlags)'
+)
+const ShowWindow = user32.func('bool __stdcall ShowWindow(uintptr_t hwnd, int nCmdShow)')
+const SetForegroundWindow = user32.func('bool __stdcall SetForegroundWindow(uintptr_t hwnd)')
+const BringWindowToTop = user32.func('bool __stdcall BringWindowToTop(uintptr_t hwnd)')
+const GetWindowLongPtrW = user32.func('intptr_t __stdcall GetWindowLongPtrW(uintptr_t hwnd, int nIndex)')
+const SetWindowLongPtrW = user32.func(
+  'intptr_t __stdcall SetWindowLongPtrW(uintptr_t hwnd, int nIndex, intptr_t dwNewLong)'
+)
+
+const OpenProcess = kernel32.func(
+  'uintptr_t __stdcall OpenProcess(uint32_t dwDesiredAccess, bool bInheritHandle, uint32_t dwProcessId)'
+)
+const CloseHandle = kernel32.func('bool __stdcall CloseHandle(uintptr_t hObject)')
+const QueryFullProcessImageNameW = kernel32.func(
+  'bool __stdcall QueryFullProcessImageNameW(uintptr_t hProcess, uint32_t dwFlags, _Out_ uint16_t *lpExeName, _Inout_ uint32_t *lpdwSize)'
+)
+
+const DwmGetWindowAttributeRect = dwmapi.func(
+  'long __stdcall DwmGetWindowAttribute(uintptr_t hwnd, uint32_t dwAttribute, _Out_ RECT *pvAttribute, uint32_t cbAttribute)'
+)
+const DwmGetWindowAttributeInt = dwmapi.func(
+  'long __stdcall DwmGetWindowAttribute(uintptr_t hwnd, uint32_t dwAttribute, _Out_ uint32_t *pvAttribute, uint32_t cbAttribute)'
+)
+
+// Win32 常量
+const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+const GWLP_HWNDPARENT = -8
+const GWL_EXSTYLE = -20
+const WS_EX_TOOLWINDOW = 0x00000080
+const DWMWA_EXTENDED_FRAME_BOUNDS = 9
+const DWMWA_CLOAKED = 14
+
+const SW_MAXIMIZE = 3
+const SW_MINIMIZE = 6
+const SW_RESTORE = 9
+
+const HWND_TOP = 0
+const SWP_NOZORDER = 0x0004
+const SWP_NOACTIVATE = 0x0010
+const SWP_SHOWWINDOW = 0x0040
+
+function decodeUtf16(buf: Uint16Array, len: number): string {
+  if (len <= 0) return ''
+  return Buffer.from(buf.buffer, buf.byteOffset, len * 2).toString('utf16le')
+}
+
+export function getWindowTitle(hwnd: number): string {
+  const len = GetWindowTextLengthW(hwnd) as number
+  if (len <= 0) return ''
+  const buf = new Uint16Array(len + 1)
+  const copied = GetWindowTextW(hwnd, buf, len + 1) as number
+  return decodeUtf16(buf, copied)
+}
+
+export function getWindowClassName(hwnd: number): string {
+  const buf = new Uint16Array(256)
+  const copied = GetClassNameW(hwnd, buf, 256) as number
+  return decodeUtf16(buf, copied)
+}
+
+export function getProcessExePath(pid: number): string {
+  const hProc = Number(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid))
+  if (!hProc) return ''
+  try {
+    const buf = new Uint16Array(1024)
+    const size = [1024]
+    const ok = QueryFullProcessImageNameW(hProc, 0, buf, size) as boolean
+    if (!ok) return ''
+    return decodeUtf16(buf, size[0])
+  } finally {
+    CloseHandle(hProc)
+  }
+}
+
+export function isWindowCloaked(hwnd: number): boolean {
+  const cloaked = [0]
+  const hr = DwmGetWindowAttributeInt(hwnd, DWMWA_CLOAKED, cloaked, 4) as number
+  return hr === 0 && cloaked[0] !== 0
+}
+
+export function getWindowRect(hwnd: number): PhysicalRect | null {
+  const r = { left: 0, top: 0, right: 0, bottom: 0 }
+  if (!GetWindowRectRaw(hwnd, r)) return null
+  return { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top }
+}
+
+/** 计算 Windows 10/11 窗口不可见阴影边距，使吸附时视觉边缘严丝合缝 */
+export function getInvisibleBorderInsets(hwnd: number): {
+  left: number
+  top: number
+  right: number
+  bottom: number
+} {
+  const win = { left: 0, top: 0, right: 0, bottom: 0 }
+  const ext = { left: 0, top: 0, right: 0, bottom: 0 }
+  if (!GetWindowRectRaw(hwnd, win)) return { left: 0, top: 0, right: 0, bottom: 0 }
+  const hr = DwmGetWindowAttributeRect(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, ext, 16) as number
+  if (hr !== 0) return { left: 0, top: 0, right: 0, bottom: 0 }
+
+  const clamp = (n: number): number => (n >= 0 && n <= 20 ? n : 0)
+  return {
+    left: clamp(ext.left - win.left),
+    top: clamp(ext.top - win.top),
+    right: clamp(win.right - ext.right),
+    bottom: clamp(win.bottom - ext.bottom)
+  }
+}
+
+export function isWindowValid(hwnd: number): boolean {
+  return Boolean(hwnd && IsWindow(hwnd))
+}
+
+export function enumTopLevelWindows(excludeHwnds: Set<number> = new Set()): NativeWindowInfo[] {
+  const hwnds: number[] = []
+  const cb = koffi.register((hwnd: number | bigint) => {
+    const h = Number(hwnd)
+    if (!excludeHwnds.has(h) && IsWindowVisible(h)) {
+      hwnds.push(h)
+    }
+    return true
+  }, koffi.pointer(EnumWindowsProc))
+
+  try {
+    EnumWindows(cb, 0)
+  } finally {
+    koffi.unregister(cb)
+  }
+
+  const exeCache = new Map<number, string>()
+  const results: NativeWindowInfo[] = []
+
+  for (const hwnd of hwnds) {
+    // 跳过隐形 UWP/系统遮罩窗口与纯悬浮工具窗
+    if (isWindowCloaked(hwnd)) continue
+    const exStyle = Number(GetWindowLongPtrW(hwnd, GWL_EXSTYLE))
+    if ((exStyle & WS_EX_TOOLWINDOW) !== 0) continue
+
+    const pidArr = [0]
+    GetWindowThreadProcessId(hwnd, pidArr)
+    const pid = pidArr[0]
+    if (!pid) continue
+
+    let exePath = exeCache.get(pid)
+    if (exePath === undefined) {
+      exePath = getProcessExePath(pid)
+      exeCache.set(pid, exePath)
+    }
+    const processName = exePath ? path.basename(exePath, path.extname(exePath)) : ''
+    const title = getWindowTitle(hwnd)
+    const className = getWindowClassName(hwnd)
+    const rect = getWindowRect(hwnd) ?? { x: 0, y: 0, w: 0, h: 0 }
+
+    results.push({
+      hwnd,
+      pid,
+      processName,
+      exePath,
+      title,
+      className,
+      rect,
+      minimized: Boolean(IsIconic(hwnd)),
+      maximized: Boolean(IsZoomed(hwnd))
+    })
+  }
+
+  return results
+}
+
+export function setWindowOwner(childHwnd: number, ownerHwnd: number): boolean {
+  if (!isWindowValid(childHwnd)) return false
+  try {
+    SetWindowLongPtrW(childHwnd, GWLP_HWNDPARENT, ownerHwnd)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function dockWindowRect(
+  hwnd: number,
+  target: PhysicalRect,
+  ownerHwnd: number | null
+): boolean {
+  if (!isWindowValid(hwnd)) return false
+
+  if (IsIconic(hwnd) || IsZoomed(hwnd)) {
+    ShowWindow(hwnd, SW_RESTORE)
+  }
+
+  if (ownerHwnd && ownerHwnd > 0) {
+    setWindowOwner(hwnd, ownerHwnd)
+  }
+
+  const insets = getInvisibleBorderInsets(hwnd)
+  const x = target.x - insets.left
+  const y = target.y - insets.top
+  const w = target.w + insets.left + insets.right
+  const h = target.h + insets.top + insets.bottom
+
+  return Boolean(
+    SetWindowPos(hwnd, HWND_TOP, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOZORDER)
+  )
+}
+
+export function raiseAboveOwner(hwnd: number): boolean {
+  if (!isWindowValid(hwnd)) return false
+  return Boolean(SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOACTIVATE | 0x0001 | 0x0002))
+}
+
+export function minimizeWindow(hwnd: number): boolean {
+  if (!isWindowValid(hwnd)) return false
+  if (IsIconic(hwnd)) return true
+  return Boolean(ShowWindow(hwnd, SW_MINIMIZE))
+}
+
+export function focusWindow(hwnd: number): boolean {
+  if (!isWindowValid(hwnd)) return false
+  if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE)
+  BringWindowToTop(hwnd)
+  return Boolean(SetForegroundWindow(hwnd))
+}
+
+export function restoreWindowRaw(
+  hwnd: number,
+  rect: PhysicalRect,
+  wasMaximized: boolean
+): boolean {
+  if (!isWindowValid(hwnd)) return false
+  SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0)
+  ShowWindow(hwnd, SW_RESTORE)
+  SetWindowPos(hwnd, HWND_TOP, rect.x, rect.y, rect.w, rect.h, SWP_NOACTIVATE | SWP_NOZORDER)
+  if (wasMaximized) ShowWindow(hwnd, SW_MAXIMIZE)
+  return true
+}
+
+export function getWindowState(hwnd: number): { rect: PhysicalRect | null; maximized: boolean } {
+  return {
+    rect: getWindowRect(hwnd),
+    maximized: Boolean(hwnd && IsZoomed(hwnd))
+  }
+}
+
+/** 从 Electron BrowserWindow.getNativeWindowHandle() Buffer 读取 HWND 数值 */
+export function hwndFromBuffer(buf: Buffer): number {
+  if (buf.length >= 8) return Number(buf.readBigUInt64LE(0))
+  return buf.readUInt32LE(0)
+}

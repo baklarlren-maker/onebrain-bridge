@@ -1,0 +1,84 @@
+{
+  "tagline": "一键点火，全链路就绪——你的 AI 舰队指挥舰桥。",
+  "apps": {
+    "antigravity": {
+      "label": "反重力 · 总控",
+      "exe": "<Antigravity.exe 路径>",
+      "processNames": ["Antigravity"],
+      "slot": "command",
+      "autoLaunch": true
+    },
+    "antigravity2": {
+      "label": "反重力 · 窗口 2",
+      "exe": "<Antigravity.exe 路径>",
+      "processNames": ["Antigravity"],
+      "slot": "antigravity2",
+      "windowIndex": 1,
+      "autoLaunch": false
+    },
+    "doubao": {
+      "label": "豆包",
+      "exe": "<Doubao.exe 路径>",
+      "processNames": ["Doubao"],
+      "slot": "doubao",
+      "autoLaunch": true
+    },
+    "gemini": {
+      "label": "Gemini",
+      "exe": "<Gemini.exe 路径>",
+      "processNames": ["Gemini"],
+      "slot": "gemini",
+      "autoLaunch": true
+    },
+    "feishu": {
+      "label": "飞书妙记",
+      "exe": "<Feishu.exe 路径>",
+      "processNames": ["Feishu", "Lark"],
+      "slot": "feishuMinutes",
+      "autoLaunch": true,
+      "minutesUrl": "https://<your-tenant>.feishu.cn/minutes/home"
+    },
+    "obsidian": {
+      "label": "Obsidian",
+      "exe": "<Obsidian.exe 路径>",
+      "processNames": ["Obsidian"],
+      "slot": "obsidian",
+      "autoLaunch": true,
+      "vaults": ["OneBrain"]
+    },
+    "githubDesktop": {
+      "label": "GitHub Desktop",
+      "exe": "<GitHubDesktop.exe 路径>",
+      "processNames": ["GitHubDesktop"],
+      "slot": "githubDesktop",
+      "autoLaunch": true
+    }
+  },
+  "vpn": {
+    "enabled": true,
+    "exe": "C:\\Program Files\\Clash Verge\\clash-verge.exe",
+    "configDir": "%APPDATA%\\io.github.clash-verge-rev.clash-verge-rev",
+    "controller": "127.0.0.1:9097",
+    "group": "PROXY",
+    "prefer": ["英国 UK2", "英国 UK1"],
+    "testUrl": "http://www.gstatic.com/generate_204",
+    "timeoutMs": 5000
+  },
+  "web": {
+    "feishuWiki": "https://<your-tenant>.feishu.cn/wiki",
+    "githubHome": "https://github.com/",
+    "xList": ""
+  },
+  "repos": [
+    { "name": "示例项目", "path": "<本地 Git 仓库路径>" }
+  ],
+  "ui": {
+    "modeOverride": "auto",
+    "panoramaMinWidth": 2560,
+    "defaultDeck": 1,
+    "defaultPreset": "default",
+    "theme": "deep-space",
+    "fxTier": "auto",
+    "sound": true
+  }
+}
