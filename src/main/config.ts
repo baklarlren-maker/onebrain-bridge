@@ -67,6 +67,7 @@ export interface PersistedLayoutPrefs {
   deck?: DeckId
   preset?: PresetId
   modeOverride?: 'auto' | LayoutMode
+  stageViewMode?: 'tabs' | 'split'
   theme?: UiConfig['theme']
   fxTier?: UiConfig['fxTier']
   sound?: boolean

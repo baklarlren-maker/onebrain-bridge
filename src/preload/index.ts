@@ -8,6 +8,7 @@ import type {
   PresetId,
   ShellState,
   SlotId,
+  StageLayoutPref,
   ThemeId
 } from '../shared/types'
 import type { EmbeddedWebSlot } from '../main/webviews'
@@ -17,11 +18,15 @@ export interface BridgeApi {
   onState: (cb: (state: ShellState) => void) => () => void
   onFx: (cb: (fx: FxEvent) => void) => () => void
   setDeck: (deck: DeckId) => Promise<void>
+  setStageSlot: (deck: DeckId, slot: SlotId) => Promise<void>
+  setStageViewMode: (mode: StageLayoutPref) => Promise<void>
   setPreset: (preset: PresetId) => Promise<void>
   setModeOverride: (mode: 'auto' | LayoutMode) => Promise<void>
   toggleFocus: (slot: SlotId | null) => Promise<void>
+  restoreToBridge: () => Promise<void>
   swapMiniSlot: (slot: SlotId | null) => Promise<void>
   redockAll: () => Promise<void>
+  snapSlotBack: (slot: NativeSlotId) => Promise<void>
   focusSlot: (slot: NativeSlotId) => Promise<void>
   detachSlot: (slot: NativeSlotId) => Promise<void>
   launchSlot: (slot: NativeSlotId) => Promise<{ ok: boolean; error?: string }>
@@ -65,11 +70,15 @@ const api: BridgeApi = {
     return () => ipcRenderer.removeListener('bridge:fx', handler)
   },
   setDeck: (deck) => ipcRenderer.invoke('bridge:set-deck', deck),
+  setStageSlot: (deck, slot) => ipcRenderer.invoke('bridge:set-stage-slot', deck, slot),
+  setStageViewMode: (mode) => ipcRenderer.invoke('bridge:set-stage-view-mode', mode),
   setPreset: (preset) => ipcRenderer.invoke('bridge:set-preset', preset),
   setModeOverride: (mode) => ipcRenderer.invoke('bridge:set-mode-override', mode),
   toggleFocus: (slot) => ipcRenderer.invoke('bridge:toggle-focus', slot),
+  restoreToBridge: () => ipcRenderer.invoke('bridge:restore-to-bridge'),
   swapMiniSlot: (slot) => ipcRenderer.invoke('bridge:swap-mini-slot', slot),
   redockAll: () => ipcRenderer.invoke('bridge:redock-all'),
+  snapSlotBack: (slot) => ipcRenderer.invoke('bridge:snap-slot-back', slot),
   focusSlot: (slot) => ipcRenderer.invoke('bridge:focus-slot', slot),
   detachSlot: (slot) => ipcRenderer.invoke('bridge:detach-slot', slot),
   launchSlot: (slot) => ipcRenderer.invoke('bridge:launch-slot', slot),

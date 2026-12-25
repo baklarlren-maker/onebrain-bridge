@@ -111,9 +111,38 @@ body.fx-overlay-mode #root {
   background: transparent !important;
 }
 
-body.custom-cursor-active,
-body.custom-cursor-active * {
-  cursor: none !important;
+.return-pill-wrap {
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.return-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid #38bdf8;
+  background: rgba(6, 14, 30, 0.94);
+  color: #e2f1ff;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.55);
+}
+
+.return-pill-btn:hover {
+  background: #38bdf8;
+  color: #04101f;
+}
+
+.return-pill-btn kbd {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  opacity: 0.82;
 }
 
 /* ===================== 背景与特效层 ===================== */
@@ -250,8 +279,34 @@ body.custom-cursor-active * {
   background: var(--panel);
   border-radius: 6px;
   overflow: hidden;
-  backdrop-filter: blur(8px);
-  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.hud-box.magnet-hot {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent), 0 0 28px rgba(56, 189, 248, 0.45);
+}
+
+.magnet-banner {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--accent);
+  background: var(--accent-dim);
+  color: var(--accent);
+  font-weight: 700;
+  font-size: 12px;
+  animation: pulse-mag 0.9s ease-in-out infinite alternate;
+}
+
+@keyframes pulse-mag {
+  from {
+    transform: scale(0.98);
+    opacity: 0.85;
+  }
+  to {
+    transform: scale(1.04);
+    opacity: 1;
+  }
 }
 
 .hud-box:hover {
@@ -362,6 +417,8 @@ body.custom-cursor-active * {
   overflow: hidden;
   border-left: 1px solid var(--border);
   padding-left: 8px;
+  mask-image: linear-gradient(90deg, transparent 0%, #000 4%, #000 94%, transparent 100%);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 4%, #000 94%, transparent 100%);
 }
 
 .ticker-marquee-track {
@@ -447,6 +504,35 @@ body.custom-cursor-active * {
 }
 
 .hud-btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #04101f;
+  font-weight: 700;
+}
+
+.stage-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 4px;
+}
+
+.stage-pill-tab {
+  border: 1px solid var(--border);
+  background: rgba(5, 13, 28, 0.72);
+  color: var(--muted);
+  padding: 1px 7px;
+  border-radius: 3px;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.stage-pill-tab:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.stage-pill-tab.active {
   background: var(--accent);
   border-color: var(--accent);
   color: #04101f;

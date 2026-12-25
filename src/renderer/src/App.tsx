@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { DECK_SLOTS } from '@shared/layout'
 import {
   DECK_LABELS,
   NATIVE_SLOTS,
@@ -310,9 +311,19 @@ export default function App(): React.ReactElement {
         const isNative = NATIVE_SET.has(slotId)
         const dock = isNative ? state.dock[slotId as NativeSlotId] : undefined
         const isFocused = state.focus === slotId
+        const isMagnetHot = state.magnetTarget === slotId
         const isEmbeddedWeb = slotId === 'feishuWiki' || slotId === 'githubHome' || slotId === 'xList'
         const webUrl = isEmbeddedWeb ? state.webUrls[slotId] : ''
         const hasValidWeb = Boolean(webUrl && /^https?:\/\//i.test(webUrl) && !webUrl.includes('<your-tenant>'))
+
+        // 小屏甲板 ①/② 单窗大格模式：在主舞台格位标题栏直接放应用切换标签，一键切豆包/Gemini/反重力2
+        const showDeckSwitcher =
+          state.mode === 'deck' &&
+          state.preset === 'default' &&
+          state.focus === null &&
+          slotId !== 'command' &&
+          (state.deck === 1 || state.deck === 2) &&
+          DECK_SLOTS[state.deck].includes(slotId)
 
         const ledClass = !isNative
           ? hasValidWeb || slotId === 'trending' || slotId === 'radar'
@@ -320,23 +331,56 @@ export default function App(): React.ReactElement {
             : 'info'
           : dock?.status === 'docked'
             ? 'ok'
-            : dock?.status === 'overflow'
+            : dock?.status === 'overflow' || dock?.status === 'free' || dock?.status === 'maximized'
               ? 'warn'
               : 'fail'
 
         return (
-          <section key={slotId} className="hud-box" style={rectStyle(rect)}>
+          <section
+            key={slotId}
+            className={`hud-box ${isMagnetHot ? 'magnet-hot' : ''}`}
+            style={rectStyle(rect)}
+          >
             <div
               className="slot-header"
               onDoubleClick={() => void window.starbridge.toggleFocus(slotId)}
-              title="双击放大聚焦 / Esc 还原"
+              title="双击放大聚焦 / Ctrl+Shift+Z 随时缩回星桥"
             >
               <div className="slot-title-group">
                 <span className={`led ${ledClass}`} />
-                <span className="slot-name">{SLOT_LABELS[slotId]}</span>
-                {dock?.title && <span className="slot-sub">· {dock.title}</span>}
+                {showDeckSwitcher && state.stageViewMode === 'tabs' ? (
+                  <div className="stage-switcher">
+                    {DECK_SLOTS[state.deck].map((sid) => (
+                      <button
+                        key={sid}
+                        className={`stage-pill-tab ${sid === slotId ? 'active' : ''}`}
+                        onClick={() => void window.starbridge.setStageSlot(state.deck, sid)}
+                      >
+                        {SLOT_LABELS[sid]}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <>
+                    <span className="slot-name">{SLOT_LABELS[slotId]}</span>
+                    {dock?.title && <span className="slot-sub">· {dock.title}</span>}
+                  </>
+                )}
               </div>
               <div className="slot-actions">
+                {showDeckSwitcher && (
+                  <button
+                    className="mini-btn"
+                    title={state.stageViewMode === 'tabs' ? '切换为并排平铺' : '切换为小屏单窗大格（推荐）'}
+                    onClick={() =>
+                      void window.starbridge.setStageViewMode(
+                        state.stageViewMode === 'tabs' ? 'split' : 'tabs'
+                      )
+                    }
+                  >
+                    {state.stageViewMode === 'tabs' ? '并排' : '大格'}
+                  </button>
+                )}
                 {slotId !== 'command' && (
                   <button
                     className="mini-btn"
@@ -367,7 +411,16 @@ export default function App(): React.ReactElement {
                     启动
                   </button>
                 )}
-                {isNative && dock && dock.status !== 'missing' && (
+                {isNative && (dock?.status === 'free' || dock?.status === 'maximized') && (
+                  <button
+                    className="mini-btn accent"
+                    title="平滑磁吸回此格位"
+                    onClick={() => void window.starbridge.snapSlotBack(slotId as NativeSlotId)}
+                  >
+                    🧲 吸回
+                  </button>
+                )}
+                {isNative && dock && dock.status !== 'missing' && dock.status !== 'free' && dock.status !== 'maximized' && (
                   <>
                     <button
                       className="mini-btn"
@@ -377,9 +430,10 @@ export default function App(): React.ReactElement {
                     </button>
                     <button
                       className="mini-btn"
+                      title="自由脱壳（移出星桥独立使用，拖回格位附近会自动磁吸）"
                       onClick={() => void window.starbridge.detachSlot(slotId as NativeSlotId)}
                     >
-                      解绑
+                      脱壳
                     </button>
                   </>
                 )}
@@ -430,7 +484,22 @@ export default function App(): React.ReactElement {
               </div>
             ) : (
               <div className="slot-body docked-bg">
-                {dock?.status === 'docked' || dock?.status === 'overflow' ? (
+                {isMagnetHot ? (
+                  <div className="magnet-banner">🧲 松手自动磁吸回位</div>
+                ) : dock?.status === 'free' || dock?.status === 'maximized' ? (
+                  <>
+                    <div style={{ color: 'var(--warn)', fontWeight: 600 }}>
+                      {dock.status === 'maximized' ? '原生全屏放大中' : '已自由脱壳（独立运行中）'}
+                    </div>
+                    <div style={{ fontSize: 11, maxWidth: 280 }}>{dock.detail}</div>
+                    <button
+                      className="hud-btn primary"
+                      onClick={() => void window.starbridge.snapSlotBack(slotId as NativeSlotId)}
+                    >
+                      🧲 磁吸回格位
+                    </button>
+                  </>
+                ) : dock?.status === 'docked' || dock?.status === 'overflow' ? (
                   <>
                     <div style={{ color: 'var(--accent)', fontWeight: 600 }}>原生窗口已吸附到此格位</div>
                     {dock.detail && <div style={{ color: 'var(--warn)', fontSize: 11 }}>{dock.detail}</div>}
@@ -682,16 +751,16 @@ export default function App(): React.ReactElement {
                     <kbd>Ctrl+Shift+R</kbd>
                   </li>
                   <li>
-                    <span>唤回整个舰桥</span>
-                    <kbd>Ctrl+Shift+Space</kbd>
+                    <span>退出全屏/缩回星桥</span>
+                    <kbd>Ctrl+Shift+Z</kbd>
                   </li>
                   <li>
                     <span>放大聚焦格位</span>
                     <kbd>双击标题栏</kbd>
                   </li>
                   <li>
-                    <span>退出聚焦/弹层</span>
-                    <kbd>Esc</kbd>
+                    <span>磁力回吸 / 自由拖出</span>
+                    <kbd>近吸远脱</kbd>
                   </li>
                 </ul>
                 <div style={{ fontSize: 10, color: 'var(--muted)', marginTop: 4, lineHeight: 1.45 }}>

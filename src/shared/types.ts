@@ -40,6 +40,9 @@ export interface LayoutInput {
   deck: DeckId
   preset: PresetId
   focus: SlotId | null
+  /** 小屏（stage.w < 1050）下原生多窗口甲板（①/②）优先单格大窗切标签，避免超出应用最小宽度 */
+  stageViewMode?: 'tabs' | 'split'
+  activeStageSlot?: Partial<Record<DeckId, SlotId>>
 }
 
 export interface LayoutResult {
@@ -100,13 +103,15 @@ export interface BootItem {
   detail?: string
 }
 
-export type DockStatus = 'docked' | 'missing' | 'overflow' | 'hidden'
+export type DockStatus = 'docked' | 'missing' | 'overflow' | 'hidden' | 'free' | 'maximized'
 
 export interface DockInfo {
   status: DockStatus
   title?: string
   detail?: string
 }
+
+export type StageLayoutPref = 'tabs' | 'split'
 
 export interface VpnState {
   status: 'unknown' | 'connecting' | 'ok' | 'fail'
@@ -190,6 +195,10 @@ export interface ShellState {
   deck: DeckId
   preset: PresetId
   focus: SlotId | null
+  stageViewMode: StageLayoutPref
+  activeStageSlot: Partial<Record<DeckId, SlotId>>
+  magnetTarget: SlotId | null
+  hasMaximizedApp: boolean
   layout: LayoutResult
   boot: BootItem[]
   booted: boolean

@@ -122,7 +122,21 @@ describe('computeLayout（网格计算与零重叠校验）', () => {
     expect(pKeys.length + sKeys.length).toBe(12)
   })
 
-  it('双击放大聚焦与预设模式生效', () => {
+  it('双击放大聚焦与预设模式生效，小屏默认单窗大格容纳豆包 613px 最小宽', () => {
+    const tabbed = computeLayout({
+      width: 1536,
+      height: 912,
+      mode: 'deck',
+      role: 'single',
+      deck: 1,
+      preset: 'default',
+      focus: null,
+      stageViewMode: 'tabs',
+      activeStageSlot: { 1: 'doubao' }
+    })
+    expect(Object.keys(tabbed.slots).sort()).toEqual(['command', 'doubao'])
+    expect(tabbed.slots.doubao!.w).toBeGreaterThanOrEqual(720)
+
     const zoomed = computeLayout({
       width: 1536,
       height: 960,

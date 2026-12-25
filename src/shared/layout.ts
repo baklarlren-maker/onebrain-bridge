@@ -96,7 +96,17 @@ export function pickMode(
 }
 
 export function computeLayout(input: LayoutInput): LayoutResult {
-  const { width: W, height: H, mode, role, deck, preset, focus } = input
+  const {
+    width: W,
+    height: H,
+    mode,
+    role,
+    deck,
+    preset,
+    focus,
+    stageViewMode = 'tabs',
+    activeStageSlot
+  } = input
   const regions: LayoutResult['regions'] = {}
   let slots: Partial<Record<SlotId, Rect>> = {}
 
@@ -128,9 +138,13 @@ export function computeLayout(input: LayoutInput): LayoutResult {
   }
 
   // ---------- 主屏：左侧总控 ----------
-  const commandFrac = mode === 'panorama' ? 0.26 : mode === 'dual' ? 0.4 : 0.36
+  const commandFrac = mode === 'panorama' ? 0.26 : mode === 'dual' ? 0.4 : 0.34
   const sideW =
-    mode === 'dual' ? 0 : mode === 'panorama' ? Math.min(360, Math.max(260, W * 0.12)) : Math.min(300, Math.max(200, W * 0.15))
+    mode === 'dual'
+      ? 0
+      : mode === 'panorama'
+        ? Math.min(360, Math.max(260, W * 0.12))
+        : Math.min(240, Math.max(206, W * 0.145))
   const commandW = body.w * commandFrac
   const command = r(body.x, body.y, commandW, body.h)
   const stageX = body.x + commandW + GAP
@@ -145,7 +159,23 @@ export function computeLayout(input: LayoutInput): LayoutResult {
   else if (mode === 'dual') stageIds = DECK_SLOTS[1]
 
   if (stageIds) {
-    Object.assign(slots, layoutStageSlots(stage, stageIds))
+    // 小屏舞台（宽 < 1050 DIP，如 1536×960 手提）的甲板 ①/② 包含原生重型应用（豆包最小宽 613px）：
+    // tabs 模式下主舞台给当前选中的应用完整 770px×822px 大窗（零溢出、零重叠），顶部一键切标签！
+    const useSingleTabStage =
+      mode === 'deck' &&
+      preset === 'default' &&
+      stageViewMode === 'tabs' &&
+      stage.w < 1050 &&
+      (deck === 1 || deck === 2)
+    if (useSingleTabStage) {
+      const picked =
+        activeStageSlot?.[deck] && stageIds.includes(activeStageSlot[deck]!)
+          ? activeStageSlot[deck]!
+          : stageIds[0]
+      slots[picked] = stage
+    } else {
+      Object.assign(slots, layoutStageSlots(stage, stageIds))
+    }
   } else {
     // 全景平铺：所有模块一屏可见
     const [r1, r2, r3] = splitRows(stage, [0.4, 0.35, 0.25])

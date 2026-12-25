@@ -1,17 +1,25 @@
 import type { AppEntry } from '../config'
 import type { DockInfo, LayoutResult, NativeSlotId } from '../../shared/types'
 import { dipSlotToPhysical, type PhysicalRect } from './displays'
+import { evaluateMagnetSnap, isDraggedAway } from './magnet'
 import {
+  animateWindowToRect,
+  clearWindowOwner,
   dockWindowRect,
   enumTopLevelWindows,
   focusWindow,
+  getVisibleFrameRect,
   getWindowRect,
+  isLeftMouseDown,
+  isWindowMaximized,
+  isWindowMinimized,
   isWindowValid,
   minimizeWindow,
-  raiseAboveOwner,
-  setWindowOwner,
+  raiseWindowNoActivate,
   type NativeWindowInfo
 } from './win32'
+
+export type SlotAttachState = 'snapped' | 'free' | 'maximized'
 
 export interface ManagedWindow {
   slot: NativeSlotId
@@ -19,7 +27,17 @@ export interface ManagedWindow {
   pid: number
   title: string
   processName: string
-  ownerBound: boolean
+  attach: SlotAttachState
+  lastTarget: PhysicalRect | null
+  lastScale: number
+  dragging: boolean
+}
+
+export interface MagnetTickResult {
+  magnetTarget: NativeSlotId | null
+  snappedSlot: NativeSlotId | null
+  hasMaximizedApp: boolean
+  changed: boolean
 }
 
 const IGNORED_CLASSES = new Set([
@@ -32,11 +50,9 @@ const IGNORED_CLASSES = new Set([
   'tooltips_class32'
 ])
 
-/** 过滤明显不是应用主窗的小浮窗 / 系统窗 */
 export function isCandidateMainWindow(win: NativeWindowInfo): boolean {
   if (!win.processName) return false
   if (IGNORED_CLASSES.has(win.className)) return false
-  // 最小化窗口 GetWindowRect 会返回 (-32000,-32000,160x28)，依然可能是目标主窗！
   if (!win.minimized) {
     if (win.rect.w < 180 || win.rect.h < 120) return false
   } else {
@@ -45,10 +61,6 @@ export function isCandidateMainWindow(win: NativeWindowInfo): boolean {
   return true
 }
 
-/**
- * 纯函数：把当前桌面顶层窗口匹配到配置里的原生格位。
- * 同一个 HWND 绝不重复分配给两个格位；多窗口应用按 windowIndex 分配（面积从大到小排序）。
- */
 export function matchWindowsToSlots(
   windows: NativeWindowInfo[],
   apps: Record<string, AppEntry>,
@@ -58,10 +70,8 @@ export function matchWindowsToSlots(
   const usedHwnds = new Set<number>()
   const result: Partial<Record<NativeSlotId, NativeWindowInfo>> = {}
 
-  // 按 windowIndex 从小到大排，确保主窗口先匹配、第 2 窗口再匹配
   const entries = Object.values(apps).sort((a, b) => (a.windowIndex ?? 0) - (b.windowIndex ?? 0))
 
-  // 第一轮：优先复用已经绑定的有效窗口，避免反复跳窗
   for (const app of entries) {
     const prevHwnd = existing[app.slot]
     if (!prevHwnd || usedHwnds.has(prevHwnd)) continue
@@ -75,14 +85,12 @@ export function matchWindowsToSlots(
     }
   }
 
-  // 第二轮：为尚未匹配的格位按进程名 + 面积/标题匹配
   for (const app of entries) {
     if (result[app.slot]) continue
     const names = new Set(app.processNames.map((n) => n.toLowerCase()))
     const pool = candidates
       .filter((w) => !usedHwnds.has(w.hwnd) && names.has(w.processName.toLowerCase()))
       .sort((a, b) => {
-        // 有标题优先，非最小化优先，面积大优先
         const aTitle = a.title.trim() ? 1 : 0
         const bTitle = b.title.trim() ? 1 : 0
         if (aTitle !== bTitle) return bTitle - aTitle
@@ -103,6 +111,8 @@ export function matchWindowsToSlots(
 export class DockEngine {
   private managed = new Map<NativeSlotId, ManagedWindow>()
   private shellHwnds = new Set<number>()
+  private lastMouseDown = false
+  private magnetTarget: NativeSlotId | null = null
 
   registerShellHwnd(hwnd: number): void {
     if (hwnd) this.shellHwnds.add(hwnd)
@@ -121,7 +131,6 @@ export class DockEngine {
     return m
   }
 
-  /** 重新扫描桌面窗口并更新绑定表 */
   scan(apps: Record<string, AppEntry>): Partial<Record<NativeSlotId, ManagedWindow>> {
     const existing: Partial<Record<NativeSlotId, number>> = {}
     for (const [slot, m] of this.managed.entries()) {
@@ -135,13 +144,18 @@ export class DockEngine {
     const out: Partial<Record<NativeSlotId, ManagedWindow>> = {}
     for (const [slot, win] of Object.entries(matched) as [NativeSlotId, NativeWindowInfo][]) {
       const prev = this.managed.get(slot)
+      // 确保彻底解除任何旧版遗留的跨进程 Owner
+      clearWindowOwner(win.hwnd)
       const entry: ManagedWindow = {
         slot,
         hwnd: win.hwnd,
         pid: win.pid,
         title: win.title,
         processName: win.processName,
-        ownerBound: prev?.hwnd === win.hwnd ? prev.ownerBound : false
+        attach: prev?.hwnd === win.hwnd ? prev.attach : 'snapped',
+        lastTarget: prev?.hwnd === win.hwnd ? prev.lastTarget : null,
+        lastScale: prev?.hwnd === win.hwnd ? prev.lastScale : 1,
+        dragging: prev?.hwnd === win.hwnd ? prev.dragging : false
       }
       this.managed.set(slot, entry)
       out[slot] = entry
@@ -149,7 +163,10 @@ export class DockEngine {
     return out
   }
 
-  /** 将所有原生窗口按当前外壳布局吸附 / 最小化 */
+  /**
+   * 将当前布局应用到原生窗口（零 Owner、不抢用户自由拖出或最大化的窗口）。
+   * force=true 时（点「重吸」或 Ctrl+Shift+R / Ctrl+Shift+Z）会把自由/最大化窗口一并平滑归位。
+   */
   applyLayout(
     apps: Record<string, AppEntry>,
     shells: Array<{
@@ -157,15 +174,13 @@ export class DockEngine {
       originDip: { x: number; y: number }
       scaleFactor: number
       layout: LayoutResult
-    }>
+    }>,
+    options: { force?: boolean; suppressRaise?: boolean } = {}
   ): Partial<Record<NativeSlotId, DockInfo>> {
+    const { force = false, suppressRaise = false } = options
     this.scan(apps)
 
-    // 汇总所有外壳（单屏或双屏）上需要显示的原生格位
-    const visibleSlots = new Map<
-      NativeSlotId,
-      { phys: PhysicalRect; shellHwnd: number }
-    >()
+    const visibleSlots = new Map<NativeSlotId, { phys: PhysicalRect; scale: number }>()
     for (const s of shells) {
       for (const [slotId, rect] of Object.entries(s.layout.slots)) {
         if (!rect) continue
@@ -174,7 +189,7 @@ export class DockEngine {
         if (!isNative) continue
         visibleSlots.set(nativeSlot, {
           phys: dipSlotToPhysical(rect, s.originDip, s.scaleFactor),
-          shellHwnd: s.hwnd
+          scale: s.scaleFactor
         })
       }
     }
@@ -194,29 +209,58 @@ export class DockEngine {
         continue
       }
 
+      if (target) {
+        managed.lastTarget = target.phys
+        managed.lastScale = target.scale
+      } else {
+        managed.lastTarget = null
+      }
+
+      if (force) {
+        managed.attach = 'snapped'
+        managed.dragging = false
+      }
+
+      // 尊重用户单独最大化或远距拖出（除非强制重吸）
+      if (!force && managed.attach === 'free') {
+        statuses[slot] = {
+          status: 'free',
+          title: managed.title,
+          detail: '已自由脱壳（拖近此框自动磁吸，或点「吸回」）'
+        }
+        continue
+      }
+      if (!force && (managed.attach === 'maximized' || isWindowMaximized(managed.hwnd))) {
+        managed.attach = 'maximized'
+        statuses[slot] = {
+          status: 'maximized',
+          title: managed.title,
+          detail: '原生全屏放大中（按 Ctrl+Shift+Z 或点顶部胶囊缩回星桥）'
+        }
+        continue
+      }
+
       if (!target) {
         minimizeWindow(managed.hwnd)
         statuses[slot] = { status: 'hidden', title: managed.title }
         continue
       }
 
-      const ok = dockWindowRect(managed.hwnd, target.phys, target.shellHwnd)
+      const ok = dockWindowRect(managed.hwnd, target.phys, !suppressRaise)
       if (ok) {
-        managed.ownerBound = true
-        raiseAboveOwner(managed.hwnd)
-        const actual = getWindowRect(managed.hwnd)
+        const actual = getVisibleFrameRect(managed.hwnd) ?? getWindowRect(managed.hwnd)
         const overflow =
           actual !== null && (actual.w > target.phys.w + 48 || actual.h > target.phys.h + 48)
         statuses[slot] = {
           status: overflow ? 'overflow' : 'docked',
           title: managed.title,
-          detail: overflow ? '应用最小尺寸略大于格位，双击标题栏可放大聚焦' : undefined
+          detail: overflow ? '该软件自带较大最小宽度，可切单窗大格或双击聚焦' : undefined
         }
       } else {
         statuses[slot] = {
           status: 'missing',
           title: managed.title,
-          detail: '窗口定位失败（可能权限受限）'
+          detail: '窗口定位失败（可能软件以管理员权限运行）'
         }
       }
     }
@@ -224,38 +268,130 @@ export class DockEngine {
     return statuses
   }
 
-  /** 聚焦某个格位的原生窗口 */
+  /**
+   * 磁吸巡检（每 150ms 调用，只读 2~4 个可见 HWND，<0.1% CPU）：
+   * - 检测用户拖动离位 -> 靠近格位 120 DIP 内亮起磁力提示；松手时在半径内平滑磁吸回位，在半径外转为自由脱壳；
+   * - 检测原生最大化 -> 自动切换 maximized 状态并触发顶部「缩回星桥」胶囊；用户还原时自动接回格位。
+   */
+  async tickMagnet(): Promise<MagnetTickResult> {
+    const mouseDown = isLeftMouseDown()
+    const justReleased = this.lastMouseDown && !mouseDown
+    this.lastMouseDown = mouseDown
+
+    let nextMagnetTarget: NativeSlotId | null = null
+    let snappedSlot: NativeSlotId | null = null
+    let hasMaximizedApp = false
+    let changed = false
+
+    for (const m of this.managed.values()) {
+      if (!isWindowValid(m.hwnd) || !m.lastTarget) continue
+      if (isWindowMinimized(m.hwnd)) continue
+
+      // 1. 最大化状态检测
+      const maxed = isWindowMaximized(m.hwnd)
+      if (maxed) {
+        hasMaximizedApp = true
+        if (m.attach !== 'maximized') {
+          m.attach = 'maximized'
+          m.dragging = false
+          changed = true
+        }
+        continue
+      } else if (m.attach === 'maximized') {
+        // 用户点原生还原按钮退出了全屏 -> 自动磁吸归位！
+        m.attach = 'snapped'
+        await animateWindowToRect(m.hwnd, m.lastTarget)
+        snappedSlot = m.slot
+        changed = true
+        continue
+      }
+
+      const actual = getVisibleFrameRect(m.hwnd) ?? getWindowRect(m.hwnd)
+      if (!actual) continue
+
+      const away = isDraggedAway(actual, m.lastTarget, m.lastScale, 20)
+
+      if (mouseDown) {
+        if (away || m.attach === 'free') {
+          m.dragging = true
+          const ev = evaluateMagnetSnap(m.slot, actual, m.lastTarget, m.lastScale)
+          if (ev.withinRadius && away) {
+            nextMagnetTarget = m.slot
+          }
+        }
+      } else if (justReleased && m.dragging) {
+        m.dragging = false
+        const ev = evaluateMagnetSnap(m.slot, actual, m.lastTarget, m.lastScale)
+        if (ev.withinRadius) {
+          // 靠近对应框 -> 磁力平滑吸回！
+          m.attach = 'snapped'
+          await animateWindowToRect(m.hwnd, m.lastTarget)
+          snappedSlot = m.slot
+          changed = true
+        } else if (away) {
+          // 拖远了 -> 自动变为自由窗口，星桥不再抢夺
+          if (m.attach !== 'free') {
+            m.attach = 'free'
+            changed = true
+          }
+        }
+      }
+    }
+
+    if (nextMagnetTarget !== this.magnetTarget) {
+      this.magnetTarget = nextMagnetTarget
+      changed = true
+    }
+
+    return { magnetTarget: nextMagnetTarget, snappedSlot, hasMaximizedApp, changed }
+  }
+
+  /** 将所有当前已吸附且可见的窗口轻柔置顶于外壳之上（不抢焦点、不碰自由/最大化窗） */
+  raiseSnappedVisible(): void {
+    for (const m of this.managed.values()) {
+      if (m.attach === 'snapped' && m.lastTarget && isWindowValid(m.hwnd) && !isWindowMinimized(m.hwnd)) {
+        raiseWindowNoActivate(m.hwnd)
+      }
+    }
+  }
+
+  /** 将指定格位磁吸回位 */
+  async snapSlotBack(slot: NativeSlotId): Promise<boolean> {
+    const m = this.getManaged(slot)
+    if (!m || !m.lastTarget) return false
+    m.attach = 'snapped'
+    m.dragging = false
+    return animateWindowToRect(m.hwnd, m.lastTarget)
+  }
+
   focusSlot(slot: NativeSlotId): boolean {
     const m = this.getManaged(slot)
     if (!m) return false
     return focusWindow(m.hwnd)
   }
 
-  /** 解除某个格位的 Owner 绑定（单独自由拖动） */
   detachSlot(slot: NativeSlotId): boolean {
     const m = this.getManaged(slot)
     if (!m) return false
-    setWindowOwner(m.hwnd, 0)
-    m.ownerBound = false
+    m.attach = 'free'
+    m.dragging = false
+    clearWindowOwner(m.hwnd)
     return true
   }
 
-  /** 退出星桥前释放所有窗口 Owner 关系，确保不连带关闭/锁死原生应用 */
   releaseAll(): void {
     for (const m of this.managed.values()) {
-      if (isWindowValid(m.hwnd)) {
-        setWindowOwner(m.hwnd, 0)
-      }
+      if (isWindowValid(m.hwnd)) clearWindowOwner(m.hwnd)
     }
     this.managed.clear()
   }
 
-  /** 供冒烟脚本检测所有吸附窗口的当前矩形 */
   snapshot(): Array<{
     slot: NativeSlotId
     hwnd: number
     processName: string
     title: string
+    attach: SlotAttachState
     rect: PhysicalRect | null
   }> {
     const list: Array<{
@@ -263,6 +399,7 @@ export class DockEngine {
       hwnd: number
       processName: string
       title: string
+      attach: SlotAttachState
       rect: PhysicalRect | null
     }> = []
     for (const m of this.managed.values()) {
@@ -272,6 +409,7 @@ export class DockEngine {
         hwnd: m.hwnd,
         processName: m.processName,
         title: m.title,
+        attach: m.attach,
         rect: getWindowRect(m.hwnd)
       })
     }
