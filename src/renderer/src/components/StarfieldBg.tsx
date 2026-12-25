@@ -116,29 +116,43 @@ export const StarfieldBg: React.FC<Props> = ({
     const r = rendererRef.current
     if (!canvas || !r || !observatoryMode || modalOpen) return
 
+    let downOnCanvas = false
     const onWheel = (e: WheelEvent): void => {
       e.preventDefault()
       r.zoomBy(e.deltaY > 0 ? 0.24 : -0.24)
     }
     const onDown = (e: PointerEvent): void => {
       if (e.button !== 0) return
+      downOnCanvas = true
       r.onPointerDown(e.clientX, e.clientY)
     }
     const onMove = (e: PointerEvent): void => {
       r.onPointerMove(e.clientX, e.clientY)
     }
     const onUp = (e: PointerEvent): void => {
+      if (!downOnCanvas) return
+      downOnCanvas = false
       const hit = r.onPointerUp(e.clientX, e.clientY)
-      if (hit) playSfx('click', sound)
+      if (hit === 'waypoint') playSfx('beam', sound)
+      else if (hit) playSfx('click', sound)
     }
     const onContextMenu = (e: MouseEvent): void => {
       e.preventDefault()
-      r.setCarrierWaypoint(e.clientX, e.clientY)
+      r.setCarrierWaypoint(e.clientX, e.clientY, true)
       playSfx('beam', sound)
     }
     const onDblClick = (e: MouseEvent): void => {
       r.onDoubleClick(e.clientX, e.clientY)
       playSfx('warp', sound)
+    }
+    const onKeyDown = (e: KeyboardEvent): void => {
+      const tag = (e.target as HTMLElement | null)?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+      if (e.key === 'f' || e.key === 'F') {
+        const next = !r.getSnapshot().followMouse
+        r.setCarrierFollowMouse(next)
+        playSfx('click', sound)
+      }
     }
 
     canvas.addEventListener('wheel', onWheel, { passive: false })
@@ -147,6 +161,7 @@ export const StarfieldBg: React.FC<Props> = ({
     canvas.addEventListener('dblclick', onDblClick)
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
+    window.addEventListener('keydown', onKeyDown)
     return () => {
       canvas.removeEventListener('wheel', onWheel)
       canvas.removeEventListener('pointerdown', onDown)
@@ -154,6 +169,7 @@ export const StarfieldBg: React.FC<Props> = ({
       canvas.removeEventListener('dblclick', onDblClick)
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('keydown', onKeyDown)
     }
   }, [observatoryMode, modalOpen, sound])
 

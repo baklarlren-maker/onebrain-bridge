@@ -17,7 +17,7 @@ import {
   type CosmicScaleId,
   type PlanetDef
 } from './cosmicData'
-import { drawPhotorealPlanet, type TexturedPlanetKey } from './planetTextures'
+import { drawPhotorealPlanet, preloadRealPlanetTextures, type TexturedPlanetKey } from './planetTextures'
 import { StarBridgeCarrierFleet } from './carrierFleet'
 
 export interface CosmicHudSnapshot {
@@ -32,6 +32,7 @@ export interface CosmicHudSnapshot {
   showLabels: boolean
   showCarrier: boolean
   hasWaypoint: boolean
+  followMouse: boolean
   timeSpeed: number
   followDeck: boolean
   entryWarpActive: boolean
@@ -251,6 +252,7 @@ export class CosmicRenderer {
     this.bank = getParticleBank()
     this.onHudUpdate = opts.onHudUpdate
     this.onLowFps = opts.onLowFps
+    preloadRealPlanetTextures()
     this.resize()
   }
 
@@ -414,14 +416,39 @@ export class CosmicRenderer {
     this.pushHud(true)
   }
 
-  /** 右键星海任意处为「星桥号」深空航母指派战术航点 */
-  setCarrierWaypoint(clientX: number, clientY: number): void {
+  /** 右键（或左键空域）指派「星桥号」深空航母直飞目标点 */
+  setCarrierWaypoint(clientX: number, clientY: number, isScan = true): void {
     const rect = this.canvas.getBoundingClientRect()
     const mx = clientX - rect.left
     const my = clientY - rect.top
     this.showCarrier = true
-    this.carrier.setWaypoint(mx, my)
-    this.ripples.push({ x: mx, y: my, startMs: performance.now(), color: '#fbbf24' })
+    this.carrier.setFollowMouse(false)
+    this.carrier.setWaypoint(mx, my, isScan)
+    this.ripples.push({ x: mx, y: my, startMs: performance.now(), color: isScan ? '#fbbf24' : '#38bdf8' })
+    this.startLoop()
+    this.pushHud(true)
+  }
+
+  /** 开启/关闭「星桥号」实时鼠标伴飞模式（母舰侧倾追随光标移动） */
+  setCarrierFollowMouse(enabled: boolean): void {
+    this.showCarrier = true
+    this.carrier.setFollowMouse(enabled)
+    const pos = this.carrier.getPosition()
+    this.ripples.push({ x: pos.x, y: pos.y, startMs: performance.now(), color: '#38bdf8' })
+    this.startLoop()
+    this.pushHud(true)
+  }
+
+  /** 派遣母舰立即飞赴当前选中的天体旁护航 */
+  dispatchCarrierToBody(key: string): void {
+    const hit = this.clickableHits.find((h) => h.key === key)
+    if (!hit) return
+    this.showCarrier = true
+    this.carrier.setFollowMouse(false)
+    const tx = Math.max(80, hit.x - Math.max(46, hit.r + 36))
+    const ty = Math.max(90, hit.y - Math.min(72, hit.r * 0.6 + 24))
+    this.carrier.setWaypoint(tx, ty, false)
+    this.ripples.push({ x: tx, y: ty, startMs: performance.now(), color: '#38bdf8' })
     this.startLoop()
     this.pushHud(true)
   }
@@ -533,20 +560,36 @@ export class CosmicRenderer {
   }
 
   onPointerMove(clientX: number, clientY: number): void {
-    if (!this.drag) return
-    this.targetYaw += (clientX - this.lastX) * 0.0065
-    this.targetPitch = Math.max(-1.2, Math.min(1.38, this.targetPitch + (clientY - this.lastY) * 0.0065))
-    this.lastX = clientX
-    this.lastY = clientY
-    if (this.tier === 'low') {
-      this.yaw = this.targetYaw
-      this.pitch = this.targetPitch
-      this.drawFrame(performance.now(), true)
+    const rect = this.canvas.getBoundingClientRect()
+    const mx = clientX - rect.left
+    const my = clientY - rect.top
+    if (this.interactive && this.showCarrier) {
+      this.carrier.updatePointer(mx, my)
+    }
+
+    if (this.drag) {
+      this.targetYaw += (clientX - this.lastX) * 0.0065
+      this.targetPitch = Math.max(-1.2, Math.min(1.38, this.targetPitch + (clientY - this.lastY) * 0.0065))
+      this.lastX = clientX
+      this.lastY = clientY
+      this.canvas.style.cursor = 'grabbing'
+      if (this.tier === 'low') {
+        this.yaw = this.targetYaw
+        this.pitch = this.targetPitch
+        this.drawFrame(performance.now(), true)
+      }
+      return
+    }
+
+    if (this.interactive) {
+      const overCarrier = this.showCarrier && this.carrier.isHovered()
+      const overBody = !overCarrier && this.clickableHits.some((h) => Math.hypot(mx - h.x, my - h.y) <= h.r)
+      this.canvas.style.cursor = overCarrier || overBody ? 'pointer' : this.carrier.isFollowMouse() ? 'crosshair' : 'default'
     }
   }
 
   onPointerUp(clientX: number, clientY: number): string | null {
-    const wasClick = this.drag && Math.hypot(clientX - this.downX, clientY - this.downY) < 5
+    const wasClick = this.drag && Math.hypot(clientX - this.downX, clientY - this.downY) < 6
     this.drag = false
     if (!wasClick) return null
     const rect = this.canvas.getBoundingClientRect()
@@ -564,6 +607,18 @@ export class CosmicRenderer {
         this.pushHud(true)
         return hit.key
       }
+    }
+    // 左键点击深空任意空白处：若已在鼠标伴飞态则触发加力冲刺脉冲，否则立即指挥航母直飞该点！
+    if (this.interactive && this.showCarrier) {
+      if (this.carrier.isFollowMouse()) {
+        this.carrier.triggerAfterburner()
+      } else {
+        this.carrier.setWaypoint(mx, my, false)
+      }
+      this.ripples.push({ x: mx, y: my, startMs: performance.now(), color: '#38bdf8' })
+      this.startLoop()
+      this.pushHud(true)
+      return 'waypoint'
     }
     return null
   }
@@ -588,6 +643,7 @@ export class CosmicRenderer {
       showLabels: this.showLabels,
       showCarrier: this.showCarrier,
       hasWaypoint: this.carrier.hasWaypoint(),
+      followMouse: this.carrier.isFollowMouse(),
       timeSpeed: this.timeSpeed,
       followDeck: this.followDeck,
       entryWarpActive: Boolean(this.entryWarp)
@@ -777,18 +833,18 @@ export class CosmicRenderer {
       ctx.globalAlpha = wEarth
       const zoomF = Math.pow(3.1, 0.45 - this.S)
       const sc = baseScale * zoomF
-      const earthR = Math.max(2, Math.min(usableW * 0.34, 92 * zoomF))
+      const earthR = Math.max(2, Math.min(usableW * 0.35, 108 * zoomF))
 
       if (drawOrbits) {
-        this.drawOrbit3D(0.54, 0.88, sc, isHolo ? 'rgba(125,211,252,0.45)' : 'rgba(56,211,159,0.42)', [3, 3])
-        this.drawOrbit3D(0.98, 0.04, sc, 'rgba(76,201,240,0.26)', [5, 5])
+        this.drawOrbit3D(0.62, 0.88, sc, isHolo ? 'rgba(125,211,252,0.45)' : 'rgba(56,211,159,0.42)', [3, 3])
+        this.drawOrbit3D(1.06, 0.04, sc, 'rgba(76,201,240,0.26)', [5, 5])
         this.drawOrbit3D(2.15, 0.09, sc, isHolo ? 'rgba(186,230,253,0.48)' : 'rgba(245,183,76,0.45)')
       }
 
       const mAng = this.timeSec * 0.42 + 0.8
       const mPos = p3(2.15 * Math.cos(mAng), 0.19 * Math.sin(mAng), 2.15 * Math.sin(mAng), sc)
       const ePos = p3(0, 0, 0, sc)
-      const moonR = Math.max(3, earthR * 0.29)
+      const moonR = Math.max(4, earthR * 0.28)
 
       const drawMoon = (): void => {
         const mr = moonR * mPos.f
@@ -809,12 +865,12 @@ export class CosmicRenderer {
       const drawEarth = (): void => {
         if (isHolo) {
           this.drawHoloSphere(ePos.x, ePos.y, earthR, '#38bdf8')
-        } else if (!drawPhotorealPlanet(ctx, 'earth', ePos.x, ePos.y, earthR, this.timeSec * 0.26 + this.yaw * 0.72, 0.408)) {
+        } else if (!drawPhotorealPlanet(ctx, 'earth', ePos.x, ePos.y, earthR, this.timeSec * 0.18 + this.yaw * 0.72 + 0.35, 0.408)) {
           this.drawLitSphere(ePos.x, ePos.y, earthR, '#3aa3ff', '#1353a8')
         }
 
         const issA = this.timeSec * 1.8
-        const issP = p3(0.54 * Math.cos(issA), 0.41 * Math.sin(issA), 0.54 * Math.sin(issA), sc)
+        const issP = p3(0.62 * Math.cos(issA), 0.46 * Math.sin(issA), 0.62 * Math.sin(issA), sc)
         if (issP.z > -0.2 || earthR < 40) {
           ctx.fillStyle = '#38d39f'
           ctx.beginPath()

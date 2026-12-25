@@ -46,8 +46,8 @@ export const CosmicHudOverlay: React.FC = React.memo(() => {
 
   const tickerH = layout.regions.ticker?.h ?? 34
   const statusH = layout.regions.status?.h ?? 40
-  const sideLeft = layout.regions.sidebarProjects?.x ?? layout.regions.sidebarRail?.x
-  const rightPad = sideLeft ? Math.max(8, window.innerWidth - sideLeft + 8) : 10
+  const sideW = layout.regions.sidebarProjects?.w ?? layout.regions.sidebarRail?.w ?? 0
+  const rightPad = Math.min(360, sideW > 0 ? sideW + 10 : 10)
 
   const ctrl = getCosmicController()
   const currentS = hud?.s ?? 0.45
@@ -133,17 +133,28 @@ export const CosmicHudOverlay: React.FC = React.memo(() => {
               ))}
             </div>
             <div className="cosmic-aha">💡 {bodyInfo.aha}</div>
-            {bodyInfo.key === 'carrier' && (
+            {bodyInfo.key === 'carrier' ? (
               <div className="cosmic-carrier-actions">
+                <button
+                  className={`mini-btn ${hud?.followMouse ? 'accent' : ''}`}
+                  onClick={() => {
+                    playSfx('click', sound)
+                    const next = !(hud?.followMouse ?? false)
+                    ctrl?.setCarrierFollowMouse(next)
+                    flashToast(next ? '🎯 已开启鼠标伴飞：星桥号航母实时追随你的光标' : '已退出鼠标伴飞，左键点击星海仍可指哪飞哪')
+                  }}
+                >
+                  {hud?.followMouse ? '🎯 取消跟随' : '🎯 跟随鼠标'}
+                </button>
                 <button
                   className="mini-btn accent"
                   onClick={() => {
                     playSfx('beam', sound)
                     ctrl?.launchCarrierSquadron()
-                    flashToast('⚡ 星桥号全甲板电磁弹射！6 架 AI 护航舰载机呼啸升空')
+                    flashToast('⚡ 星桥号全甲板电磁弹射！6 架 AI 护航截击机呼啸升空')
                   }}
                 >
-                  ⚡ 舰载机齐飞弹射
+                  ⚡ 弹射齐飞
                 </button>
                 <button
                   className="mini-btn"
@@ -154,7 +165,20 @@ export const CosmicHudOverlay: React.FC = React.memo(() => {
                     flashToast(`🧲 舰队全员归位：${res.summonedCount} 个在线工具已入槽`)
                   }}
                 >
-                  🧲 全舰归位星桥
+                  🧲 归位星桥
+                </button>
+              </div>
+            ) : (
+              <div className="cosmic-carrier-actions">
+                <button
+                  className="mini-btn accent"
+                  onClick={() => {
+                    playSfx('beam', sound)
+                    ctrl?.dispatchCarrierToBody(bodyInfo.key)
+                    flashToast(`🛸 已派遣星桥号航母飞赴 ${bodyInfo.name} 旁巡弋护航`)
+                  }}
+                >
+                  🛸 派遣星桥号护航此星
                 </button>
               </div>
             )}
@@ -300,7 +324,7 @@ export const CosmicHudOverlay: React.FC = React.memo(() => {
             </button>
             <button
               className={`mini-btn ${hud?.showCarrier !== false ? 'accent' : ''}`}
-              title="显示或隐藏「星桥号」深空航空母舰（CVN-01）与 6 架 AI 护航舰载机"
+              title="显示或隐藏「星桥号」深空航空母舰（CVN-01）与 6 架 AI 护航截击机"
               onClick={() => {
                 playSfx('click', sound)
                 ctrl?.setShowCarrier(!(hud?.showCarrier ?? true))
@@ -309,12 +333,24 @@ export const CosmicHudOverlay: React.FC = React.memo(() => {
               🛸 母舰
             </button>
             <button
+              className={`mini-btn ${hud?.followMouse ? 'accent' : ''}`}
+              title="开启后母舰实时侧倾追随鼠标光标飞行（快捷键 F）；关闭时左键点击空域同样指哪飞哪"
+              onClick={() => {
+                playSfx('click', sound)
+                const next = !(hud?.followMouse ?? false)
+                ctrl?.setCarrierFollowMouse(next)
+                flashToast(next ? '🎯 鼠标伴飞已启动：移动光标即可驾驶星桥号巡弋深空（按 F 退出）' : '已切换为点击导航：左键点哪母舰飞哪')
+              }}
+            >
+              {hud?.followMouse ? '🎯 跟随中' : '🎯 跟随'}
+            </button>
+            <button
               className="mini-btn"
               title="触发星桥号双斜角甲板电磁弹射，令 6 架 AI 舰载机依次呼啸起飞"
               onClick={() => {
                 playSfx('beam', sound)
                 ctrl?.launchCarrierSquadron()
-                flashToast('⚡ 星桥号电磁弹射启动！6 架 AI 护航舰载机依次升空')
+                flashToast('⚡ 星桥号电磁弹射启动！6 架 AI 护航截击机依次升空')
               }}
             >
               ⚡ 弹射
@@ -360,8 +396,14 @@ export const CosmicHudOverlay: React.FC = React.memo(() => {
         </div>
 
         <div className="cosmic-gesture-hint">
-          <span>✦ 滚轮无级缩放 · 左键 360° 拖拽旋转 · 右键星海指派航母战术航点 · 双击天体/深空曲速突进</span>
-          <span>{hud?.hasWaypoint ? '◎ 星桥号正加速飞赴战术航点...' : '🛸 点击航母或任意星球查看战备/天体百科'}</span>
+          <span>✦ 左键点哪航母飞哪 · 拖拽 360° 旋转 · 按 F 开启鼠标实时伴飞 · 右键侦察航点 · 滚轮缩放 · 双击曲速</span>
+          <span>
+            {hud?.followMouse
+              ? '🎯 星桥号正实时跟随你的鼠标光标...'
+              : hud?.hasWaypoint
+                ? '◎ 星桥号正加力飞赴目标航点...'
+                : '🛸 点击航母或任意星球打开战术/百科卡'}
+          </span>
         </div>
       </div>
     </div>

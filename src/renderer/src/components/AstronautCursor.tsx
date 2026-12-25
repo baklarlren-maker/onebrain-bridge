@@ -222,8 +222,10 @@ export const AstronautCursor: React.FC<Props> = ({ theme, tier, companion }) => 
       lastMoveAt = performance.now()
       setVisible(true)
 
-      const el = e.target as HTMLElement | null
-      hoveringInteractive = Boolean(el?.closest('button, a, input, select, textarea, [data-interactive="true"]'))
+      const el = e.target
+      hoveringInteractive = Boolean(
+        el instanceof Element && el.closest('button, a, input, select, textarea, [data-interactive="true"]')
+      )
 
       if (speed > 2) {
         angle = (Math.atan2(dy, dx) * 180) / Math.PI + 90

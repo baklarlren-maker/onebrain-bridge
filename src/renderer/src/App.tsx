@@ -112,8 +112,10 @@ export default function App(): React.ReactElement {
   // HUD 本地快捷键：Esc 逐层退出（含 0ms 退出深空观景返回工作区）；非输入态单键 1~4 快速切甲板
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      const target = e.target as HTMLElement | null
-      const inEditable = Boolean(target?.closest('input, textarea, select, [contenteditable="true"]'))
+      const target = e.target
+      const inEditable = Boolean(
+        target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"]')
+      )
 
       if (e.key === 'Escape') {
         if (gitModalRepoPath) setGitModalRepoPath(null)
@@ -175,7 +177,7 @@ export default function App(): React.ReactElement {
     return (
       <div className="hud-root" style={{ display: 'grid', placeItems: 'center' }}>
         <div style={{ color: 'var(--accent)', fontFamily: 'var(--font-mono)' }}>
-          正在初始化星桥深空舰桥 v4.4...
+          正在初始化星桥深空舰桥 v4.6...
         </div>
       </div>
     )
