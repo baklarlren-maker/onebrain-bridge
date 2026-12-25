@@ -1,0 +1,491 @@
+import { execFile } from 'node:child_process'
+import fs from 'node:fs'
+import http from 'node:http'
+import https from 'node:https'
+import net from 'node:net'
+import path from 'node:path'
+import tls from 'node:tls'
+import { promisify } from 'node:util'
+import type { IntelBundle, IntelItem, IntelSourceKind } from '../../shared/types'
+
+const execFileAsync = promisify(execFile)
+
+export interface RadarManifest {
+  keywords: string[]
+  escalateThreshold: number
+  maxEscalated: number
+  sources: {
+    hackerNews?: { enabled: boolean; limit: number }
+    huggingFaceDailyPapers?: { enabled: boolean; limit: number }
+    arxiv?: { enabled: boolean; query: string; limit: number }
+    localInsights?: { enabled: boolean }
+  }
+}
+
+export function loadRadarManifest(rootDir: string): RadarManifest {
+  const file = path.join(rootDir, 'radar.sources.json')
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf-8')) as RadarManifest
+  } catch {
+    return {
+      keywords: ['agent', 'llm', 'ai', 'mcp', 'quantum', '脑机', '智能体'],
+      escalateThreshold: 55,
+      maxEscalated: 6,
+      sources: {
+        hackerNews: { enabled: true, limit: 8 },
+        huggingFaceDailyPapers: { enabled: true, limit: 8 },
+        arxiv: { enabled: true, query: 'cat:cs.AI OR cat:cs.CL', limit: 8 },
+        localInsights: { enabled: true }
+      }
+    }
+  }
+}
+
+/**
+ * 纯函数（METR Escalation Filter & Case Ranking 启发）：
+ * 对每条情报计算相关性 + 热度综合分，将高价值条目置顶为 escalated=true，过滤低相关噪音。
+ */
+export function rankAndFilterIntel(
+  items: Omit<IntelItem, 'score' | 'escalated'>[],
+  keywords: string[],
+  escalateThreshold = 55,
+  maxEscalated = 6,
+  rawHeatMap: Map<string, number> = new Map()
+): IntelItem[] {
+  const lowerKws = keywords.map((k) => k.toLowerCase()).filter(Boolean)
+
+  const scored: IntelItem[] = items.map((item) => {
+    const haystack = `${item.title} ${item.summary ?? ''} ${item.meta ?? ''}`.toLowerCase()
+    let kwHits = 0
+    for (const kw of lowerKws) {
+      if (haystack.includes(kw)) kwHits += 1
+    }
+    const baseSource = item.source === 'local-insight' ? 45 : item.source === 'hf' ? 35 : 28
+    const heat = Math.min(35, rawHeatMap.get(item.id) ?? 15)
+    const kwScore = Math.min(45, kwHits * 18)
+    const score = Math.min(100, Math.round(baseSource + heat + kwScore))
+    return { ...item, score, escalated: false }
+  })
+
+  scored.sort((a, b) => b.score - a.score)
+
+  let escalatedCount = 0
+  for (const item of scored) {
+    if (item.score >= escalateThreshold && escalatedCount < maxEscalated) {
+      item.escalated = true
+      escalatedCount += 1
+    }
+  }
+  return scored
+}
+
+/** 检测本机活跃 HTTP 代理（环境变量 / 7890 / 7897），避免直连超时 */
+async function findLocalProxy(): Promise<{ host: string; port: number } | null> {
+  const candidates: Array<{ host: string; port: number }> = []
+  const envUrl = process.env.HTTPS_PROXY || process.env.HTTP_PROXY || ''
+  const m = envUrl.match(/https?:\/\/([^:/]+):(\d+)/i)
+  if (m) candidates.push({ host: m[1], port: Number(m[2]) })
+  candidates.push({ host: '127.0.0.1', port: 7890 }, { host: '127.0.0.1', port: 7897 })
+
+  for (const c of candidates) {
+    const ok = await new Promise<boolean>((resolve) => {
+      const sock = net.createConnection(c)
+      const done = (v: boolean): void => {
+        sock.removeAllListeners()
+        sock.destroy()
+        resolve(v)
+      }
+      sock.setTimeout(500, () => done(false))
+      sock.once('connect', () => done(true))
+      sock.once('error', () => done(false))
+    })
+    if (ok) return c
+  }
+  return null
+}
+
+/** 通过本地 HTTP CONNECT 代理（或直连）抓取 HTTPS 文本，零外部依赖 */
+export async function fetchText(
+  urlStr: string,
+  headers: Record<string, string> = {},
+  timeoutMs = 10000
+): Promise<string> {
+  const u = new URL(urlStr)
+  const proxy = await findLocalProxy()
+  const mergedHeaders = {
+    'User-Agent': 'OneBrainBridge/0.2 (+https://github.com/baklarlren-maker/onebrain-bridge)',
+    Accept: 'application/json, text/html, application/xml;q=0.9, */*;q=0.8',
+    ...headers
+  }
+
+  if (!proxy) {
+    return new Promise((resolve, reject) => {
+      const mod = u.protocol === 'https:' ? https : http
+      const req = mod.request(
+        {
+          hostname: u.hostname,
+          port: u.port || (u.protocol === 'https:' ? 443 : 80),
+          path: u.pathname + u.search,
+          method: 'GET',
+          headers: mergedHeaders,
+          timeout: timeoutMs
+        },
+        (res) => {
+          const chunks: Buffer[] = []
+          res.on('data', (c: Buffer) => chunks.push(c))
+          res.on('end', () => {
+            if ((res.statusCode ?? 0) >= 400) reject(new Error(`HTTP ${res.statusCode}`))
+            else resolve(Buffer.concat(chunks).toString('utf-8'))
+          })
+        }
+      )
+      req.on('timeout', () => req.destroy(new Error('timeout')))
+      req.on('error', reject)
+      req.end()
+    })
+  }
+
+  return new Promise((resolve, reject) => {
+    const port = Number(u.port) || 443
+    const connectReq = http.request({
+      host: proxy.host,
+      port: proxy.port,
+      method: 'CONNECT',
+      path: `${u.hostname}:${port}`,
+      timeout: timeoutMs
+    })
+    connectReq.on('connect', (res, socket) => {
+      if (res.statusCode !== 200) {
+        socket.destroy()
+        reject(new Error(`Proxy CONNECT ${res.statusCode}`))
+        return
+      }
+      const tlsSock = tls.connect({ socket, servername: u.hostname })
+      const req = https.request(
+        {
+          hostname: u.hostname,
+          port,
+          path: u.pathname + u.search,
+          method: 'GET',
+          headers: mergedHeaders,
+          createConnection: () => tlsSock,
+          timeout: timeoutMs
+        },
+        (resp) => {
+          const chunks: Buffer[] = []
+          resp.on('data', (c: Buffer) => chunks.push(c))
+          resp.on('end', () => {
+            if ((resp.statusCode ?? 0) >= 400) reject(new Error(`HTTP ${resp.statusCode}`))
+            else resolve(Buffer.concat(chunks).toString('utf-8'))
+          })
+        }
+      )
+      req.on('timeout', () => req.destroy(new Error('timeout')))
+      req.on('error', reject)
+      req.end()
+    })
+    connectReq.on('timeout', () => connectReq.destroy(new Error('proxy timeout')))
+    connectReq.on('error', reject)
+    connectReq.end()
+  })
+}
+
+/** 纯函数：解析 github.com/trending HTML 中的仓库条目 */
+export function parseGitHubTrendingHtml(html: string, fetchedAt: string): Array<{
+  item: Omit<IntelItem, 'score' | 'escalated'>
+  heat: number
+}> {
+  const out: Array<{ item: Omit<IntelItem, 'score' | 'escalated'>; heat: number }> = []
+  const articles = html.match(/<article class="Box-row">[\s\S]*?<\/article>/g) ?? []
+  for (const art of articles.slice(0, 12)) {
+    const repoMatch = art.match(/<h2[^>]*>[\s\S]*?<a[^>]*href="\/([^"#?]+)"/)
+    if (!repoMatch) continue
+    const fullName = repoMatch[1].trim()
+    const descMatch = art.match(/<p[^>]*>([\s\S]*?)<\/p>/)
+    const summary = descMatch
+      ? descMatch[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
+      : ''
+    const langMatch = art.match(/itemprop="programmingLanguage">([^<]+)</)
+    const todayMatch = art.match(/([\d,]+)\s+stars\s+today/i)
+    const todayStars = todayMatch ? Number(todayMatch[1].replace(/,/g, '')) : 0
+    const metaParts = [langMatch?.[1]?.trim(), todayStars ? `+${todayStars}★ 今日` : ''].filter(Boolean)
+
+    out.push({
+      item: {
+        id: `tr:${fullName}`,
+        source: 'trending',
+        title: fullName,
+        url: `https://github.com/${fullName}`,
+        summary,
+        meta: metaParts.join(' · ') || 'GitHub Trending',
+        fetchedAt
+      },
+      heat: Math.min(35, Math.round(Math.log10(todayStars + 10) * 10))
+    })
+  }
+  return out
+}
+
+async function getGhToken(): Promise<string> {
+  try {
+    const { stdout } = await execFileAsync('gh', ['auth', 'token'], {
+      timeout: 3000,
+      windowsHide: true
+    })
+    return stdout.trim()
+  } catch {
+    return ''
+  }
+}
+
+/** 扫描本地写作仓库 04-Insight 灵感卡片 */
+export function scanLocalInsights(insightRoot: string, fetchedAt: string): Array<{
+  item: Omit<IntelItem, 'score' | 'escalated'>
+  heat: number
+}> {
+  if (!insightRoot || !fs.existsSync(insightRoot)) return []
+  const out: Array<{ item: Omit<IntelItem, 'score' | 'escalated'>; heat: number }> = []
+
+  const walk = (dir: string, depth = 0): void => {
+    if (depth > 2) return
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name)
+      if (ent.isDirectory()) {
+        walk(full, depth + 1)
+      } else if (
+        ent.isFile() &&
+        ent.name.toLowerCase().endsWith('.md') &&
+        !ent.name.startsWith('_') &&
+        ent.name.toLowerCase() !== 'readme.md' &&
+        ent.name.toLowerCase() !== 'prompts.md'
+      ) {
+        try {
+          const raw = fs.readFileSync(full, 'utf-8')
+          const stat = fs.statSync(full)
+          const h1 = raw.match(/^#\s+(.+)$/m)?.[1]?.trim() ?? path.basename(ent.name, '.md')
+          const firstLine = raw
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .find((l) => l.length > 10 && !l.startsWith('#') && !l.startsWith('---') && !l.startsWith('>'))
+          out.push({
+            item: {
+              id: `local:${ent.name}`,
+              source: 'local-insight',
+              title: h1,
+              url: `file:///${full.replace(/\\/g, '/')}`,
+              summary: firstLine?.slice(0, 120),
+              meta: `写作灵感卡 · ${stat.mtime.toISOString().slice(0, 10)}`,
+              fetchedAt
+            },
+            heat: 28
+          })
+        } catch {
+          // skip unreadable card
+        }
+      }
+    }
+  }
+  walk(insightRoot)
+  return out.slice(0, 10)
+}
+
+export async function fetchAllIntel(
+  rootDir: string,
+  localInsightDirs: string[]
+): Promise<IntelBundle> {
+  const manifest = loadRadarManifest(rootDir)
+  const fetchedAt = new Date().toISOString()
+  const errors: Record<string, string> = {}
+
+  const trendingRaw: Omit<IntelItem, 'score' | 'escalated'>[] = []
+  const trendingHeat = new Map<string, number>()
+
+  const radarRaw: Omit<IntelItem, 'score' | 'escalated'>[] = []
+  const radarHeat = new Map<string, number>()
+
+  const addBatch = (
+    target: Omit<IntelItem, 'score' | 'escalated'>[],
+    heatMap: Map<string, number>,
+    batch: Array<{ item: Omit<IntelItem, 'score' | 'escalated'>; heat: number }>
+  ): void => {
+    for (const b of batch) {
+      if (!heatMap.has(b.item.id)) {
+        target.push(b.item)
+        heatMap.set(b.item.id, b.heat)
+      }
+    }
+  }
+
+  const ghToken = await getGhToken()
+  const ghHeaders: Record<string, string> = ghToken ? { Authorization: `Bearer ${ghToken}` } : {}
+
+  // 并行抓取全部真实源（失败记录真实错误，绝不填假数据）
+  await Promise.all([
+    // 1. GitHub Trending 页面
+    fetchText('https://github.com/trending?since=daily', {}, 10000)
+      .then((html) => addBatch(trendingRaw, trendingHeat, parseGitHubTrendingHtml(html, fetchedAt)))
+      .catch((e) => {
+        errors.trending = `GitHub Trending 获取失败：${e instanceof Error ? e.message : String(e)}`
+      }),
+
+    // 2. GitHub Search API：近 7 天新建按星标排序
+    (async () => {
+      const since = new Date(Date.now() - 7 * 86400_000).toISOString().slice(0, 10)
+      const url = `https://api.github.com/search/repositories?q=created:>=${since}&sort=stars&order=desc&per_page=10`
+      const txt = await fetchText(url, ghHeaders, 10000)
+      const json = JSON.parse(txt) as {
+        items?: Array<{
+          full_name: string
+          html_url: string
+          description?: string
+          language?: string
+          stargazers_count: number
+        }>
+      }
+      const batch = (json.items ?? []).map((repo) => ({
+        item: {
+          id: `gh7:${repo.full_name}`,
+          source: 'github-rising' as IntelSourceKind,
+          title: repo.full_name,
+          url: repo.html_url,
+          summary: repo.description ?? '',
+          meta: `${repo.language ?? 'Repo'} · ★${repo.stargazers_count} (近7天新建)`,
+          fetchedAt
+        },
+        heat: Math.min(35, Math.round(Math.log10(repo.stargazers_count + 10) * 10))
+      }))
+      addBatch(trendingRaw, trendingHeat, batch)
+    })().catch((e) => {
+      errors.githubRising = `GitHub 飙升 API 失败：${e instanceof Error ? e.message : String(e)}`
+    }),
+
+    // 3. Hacker News Top Stories
+    manifest.sources.hackerNews?.enabled
+      ? (async () => {
+          const idsTxt = await fetchText(
+            'https://hacker-news.firebaseio.com/v0/topstories.json',
+            {},
+            8000
+          )
+          const ids = (JSON.parse(idsTxt) as number[]).slice(0, manifest.sources.hackerNews?.limit ?? 8)
+          const stories = await Promise.all(
+            ids.map((id) =>
+              fetchText(`https://hacker-news.firebaseio.com/v0/item/${id}.json`, {}, 6000)
+                .then((s) => JSON.parse(s) as { id: number; title?: string; url?: string; score?: number })
+                .catch(() => null)
+            )
+          )
+          const batch = stories
+            .filter((s): s is { id: number; title: string; url?: string; score?: number } => Boolean(s?.title))
+            .map((s) => ({
+              item: {
+                id: `hn:${s.id}`,
+                source: 'hn' as IntelSourceKind,
+                title: s.title,
+                url: s.url || `https://news.ycombinator.com/item?id=${s.id}`,
+                meta: `HN · ▲${s.score ?? 0}`,
+                fetchedAt
+              },
+              heat: Math.min(32, Math.round(Math.log10((s.score ?? 10) + 10) * 10))
+            }))
+          addBatch(radarRaw, radarHeat, batch)
+        })().catch((e) => {
+          errors.hn = `HN 获取失败：${e instanceof Error ? e.message : String(e)}`
+        })
+      : Promise.resolve(),
+
+    // 4. Hugging Face Daily Papers
+    manifest.sources.huggingFaceDailyPapers?.enabled
+      ? (async () => {
+          const limit = manifest.sources.huggingFaceDailyPapers?.limit ?? 8
+          const txt = await fetchText(
+            `https://huggingface.co/api/daily_papers?limit=${limit}`,
+            {},
+            9000
+          )
+          const list = JSON.parse(txt) as Array<{
+            paper?: { id?: string; title?: string; upvotes?: number; summary?: string }
+          }>
+          const batch = list
+            .filter((x) => x.paper?.title && x.paper?.id)
+            .map((x) => ({
+              item: {
+                id: `hf:${x.paper!.id}`,
+                source: 'hf' as IntelSourceKind,
+                title: x.paper!.title!.replace(/\s+/g, ' ').trim(),
+                url: `https://huggingface.co/papers/${x.paper!.id}`,
+                summary: x.paper!.summary?.replace(/\s+/g, ' ').slice(0, 130),
+                meta: `HF 每日论文 · 👍${x.paper!.upvotes ?? 0}`,
+                fetchedAt
+              },
+              heat: Math.min(35, 16 + Math.round((x.paper!.upvotes ?? 0) / 5))
+            }))
+          addBatch(radarRaw, radarHeat, batch)
+        })().catch((e) => {
+          errors.hf = `HF 论文获取失败：${e instanceof Error ? e.message : String(e)}`
+        })
+      : Promise.resolve(),
+
+    // 5. arXiv 最新 cs.AI / cs.CL
+    manifest.sources.arxiv?.enabled
+      ? (async () => {
+          const q = encodeURIComponent(manifest.sources.arxiv?.query ?? 'cat:cs.AI OR cat:cs.CL')
+          const limit = manifest.sources.arxiv?.limit ?? 8
+          const xml = await fetchText(
+            `https://export.arxiv.org/api/query?search_query=${q}&sortBy=submittedDate&sortOrder=descending&max_results=${limit}`,
+            {},
+            9000
+          )
+          const entries = xml.match(/<entry>[\s\S]*?<\/entry>/g) ?? []
+          const batch: Array<{ item: Omit<IntelItem, 'score' | 'escalated'>; heat: number }> = []
+          for (const ent of entries) {
+            const id = ent.match(/<id>([^<]+)<\/id>/)?.[1]?.trim()
+            const title = ent.match(/<title>([\s\S]*?)<\/title>/)?.[1]?.replace(/\s+/g, ' ').trim()
+            const summary = ent.match(/<summary>([\s\S]*?)<\/summary>/)?.[1]?.replace(/\s+/g, ' ').trim()
+            if (!id || !title) continue
+            batch.push({
+              item: {
+                id: `arxiv:${id.split('/').pop()}`,
+                source: 'arxiv',
+                title,
+                url: id,
+                summary: summary?.slice(0, 120),
+                meta: 'arXiv 最新论文',
+                fetchedAt
+              },
+              heat: 20
+            })
+          }
+          addBatch(radarRaw, radarHeat, batch)
+        })().catch((e) => {
+          errors.arxiv = `arXiv 获取失败：${e instanceof Error ? e.message : String(e)}`
+        })
+      : Promise.resolve()
+  ])
+
+  // 6. 本地写作库 04-Insight 灵感卡片
+  if (manifest.sources.localInsights?.enabled) {
+    for (const dir of localInsightDirs) {
+      addBatch(radarRaw, radarHeat, scanLocalInsights(dir, fetchedAt))
+    }
+  }
+
+  return {
+    trending: rankAndFilterIntel(
+      trendingRaw,
+      manifest.keywords,
+      manifest.escalateThreshold,
+      manifest.maxEscalated,
+      trendingHeat
+    ),
+    radar: rankAndFilterIntel(
+      radarRaw,
+      manifest.keywords,
+      manifest.escalateThreshold,
+      manifest.maxEscalated,
+      radarHeat
+    ),
+    updatedAt: fetchedAt,
+    errors
+  }
+}

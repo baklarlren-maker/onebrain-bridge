@@ -67,6 +67,10 @@ export interface PersistedLayoutPrefs {
   deck?: DeckId
   preset?: PresetId
   modeOverride?: 'auto' | LayoutMode
+  theme?: UiConfig['theme']
+  fxTier?: UiConfig['fxTier']
+  sound?: boolean
+  xListUrl?: string
 }
 
 export function expandEnvVars(value: string, env: NodeJS.ProcessEnv = process.env): string {

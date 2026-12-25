@@ -1,0 +1,34 @@
+{
+  "keywords": [
+    "agent",
+    "multi-agent",
+    "llm",
+    "mcp",
+    "electron",
+    "obsidian",
+    "reasoning",
+    "benchmark",
+    "coding",
+    "claude",
+    "gemini",
+    "world model",
+    "quantum",
+    "brain",
+    "bci",
+    "memory",
+    "orchestrat",
+    "量子",
+    "脑机",
+    "智能体",
+    "多维",
+    "知识库"
+  ],
+  "escalateThreshold": 55,
+  "maxEscalated": 6,
+  "sources": {
+    "hackerNews": { "enabled": true, "limit": 8 },
+    "huggingFaceDailyPapers": { "enabled": true, "limit": 8 },
+    "arxiv": { "enabled": true, "query": "cat:cs.AI OR cat:cs.CL", "limit": 8 },
+    "localInsights": { "enabled": true }
+  }
+}

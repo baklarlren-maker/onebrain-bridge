@@ -56,6 +56,8 @@ TERMS: list[tuple[str, str, str, str, str, int, str, str]] = [
     ("AI 编排与多智能体调度", "扩展槽位", "Extensible Agent Slot", "预留的小框位，后续接入 Claude/Coda/新 Agent 时无需推翻布局即可插拔。", "右侧迷你切换小框", 4, "P1 占位 / P2 互换", "https://antigravity.google/docs/mcp"),
     ("AI 编排与多智能体调度", "指令模板库", "Prompt Macro / Quick Command", "把高频固定操作封装成一键按钮，避免每次重复打大段提示词。", "操作指引与继续推进按钮", 4, "P2 规划", "https://antigravity.google/docs/skills"),
     ("AI 编排与多智能体调度", "实时语音转写与纪要", "Live ASR & Real-Time Summarization", "边说边出逐字稿并实时归纳要点，切屏/直播/共享都不中断。", "甲板④ 飞书妙记部件 + 桌面入口", 5, "P1 入口 / P2 深化", "https://www.feishu.cn/product/minutes"),
+    ("AI 编排与多智能体调度", "智能体编队", "Agent Ensemble", "由 1 个主控编队统筹、下辖多个专职编队和共享编队协作的模式（源自 METR 2026 研究图）。", "左侧总控 + 专职项目/共享角色", 5, "P2 落地", "https://metr.org/"),
+    ("AI 编排与多智能体调度", "共享任务留言板", "Shared Message Board", "所有 AI 引擎和项目共用一块异步留言板留痕派单、状态与产物，彻底避免多窗口失忆。", "P2 舰桥公共任务板 (board.jsonl)", 5, "P2 落地", "https://metr.org/"),
 
     # 4. 知识库与 Git 同步链路 (12)
     ("知识库与 Git 同步链路", "多库知识空间", "Multi-Vault Knowledge Base", "Obsidian 同时维护 OneBrain、写作、清清 IP 等多个独立库，支持一键切换打开。", "Obsidian 格位与 URI 唤起", 5, "P1 停靠 / P2 切库", "https://help.obsidian.md/Extending+Obsidian/Obsidian+URI"),
@@ -100,7 +102,9 @@ TERMS: list[tuple[str, str, str, str, str, int, str, str]] = [
     ("动效、光标与前端交互", "磁吸按钮", "Magnetic Button", "鼠标靠近关键按钮时，按钮微微向光标方向吸附偏移，手感灵动高级。", "P3 关键操作按钮", 3, "P3 规划", "https://gsap.com/docs/v3/"),
     ("动效、光标与前端交互", "3D 全息倾斜卡", "3D Holographic Tilt Card", "鼠标划过项目进度卡或情报卡时，卡片按鼠标坐标做微幅 3D 透视倾斜与反光。", "P3 进度卡 / 情报卡", 3, "P3 规划", "https://developer.mozilla.org/en-US/docs/Web/CSS/transform-function/perspective"),
     ("动效、光标与前端交互", "交互声效反馈", "Spatial UI Sound FX", "派单、跃迁、自检就绪配极短轻科幻音效，底栏支持一键静音不扰民。", "P3 Howler 音效", 3, "P3 规划", "https://howlerjs.com/"),
-    ("动效、光标与前端交互", "性能自动分级降级", "Adaptive FX Tier & Reduced Motion", "检测电池供电、帧率 <45fps 或屏幕共享时自动降档关闭粒子和跃迁，保证核显丝滑不卡。", "P3 核显保护机制", 5, "P3 规划", "https://developer.mozilla.org/en-US/docs/Web/CSS/@media/prefers-reduced-motion"),
+    ("动效、光标与前端交互", "性能自动分级降级", "Adaptive FX Tier & Reduced Motion", "检测电池供电、帧率 <45fps 或屏幕共享时自动降档关闭粒子和跃迁，保证核显丝滑不卡。", "P3 核显保护机制", 5, "P3 落地", "https://developer.mozilla.org/en-US/docs/Web/CSS/@media/prefers-reduced-motion"),
+    ("动效、光标与前端交互", "力导向通信拓扑图", "Force-Directed Graph", "按活跃度决定星球节点大小，用物理斥力与引力实时展开多引擎协作网络的星图。", "P3 星桥动态拓扑图", 5, "P3 落地", "https://d3js.org/d3-force"),
+    ("动效、光标与前端交互", "层级边捆绑", "Hierarchical Edge Bundling", "把密集跨模块连线聚束成优雅光弧（类似 METR 1007 编队通信图），消除连线杂乱感。", "P3 拓扑光束与量子链路", 5, "P3 落地", "https://observablehq.com/@d3/hierarchical-edge-bundling"),
 
     # 7. 实时情报与数据采集 (11)
     ("实时情报与数据采集", "多路情报跑马灯", "Multi-Stream Intel Ticker", "固定在舰桥最顶端的横向信息带，轮播 X 动态、GitHub 飙升仓和前沿雷达摘要。", "顶部跑马灯区域", 5, "P1 占坑 / P2 接入", "https://developer.mozilla.org/en-US/docs/Web/CSS/CSS_animations"),
@@ -113,7 +117,8 @@ TERMS: list[tuple[str, str, str, str, str, int, str, str]] = [
     ("实时情报与数据采集", "前沿论文聚合", "arXiv / HF Daily Papers Feed", "自动同步最新 AI 与前沿科学论文标题与链接，与你写作库 04-Insight 联动。", "甲板③ 前沿科技雷达", 4, "P2 规划", "https://info.arxiv.org/help/api/index.html"),
     ("实时情报与数据采集", "本地灵感卡融合", "Local Insight Card Merger", "直接扫描写作库 04-Insight 下的 Markdown 卡片，与在线前沿情报同屏轮播。", "甲板③ 前沿雷达本地源", 4, "P2 规划", "https://help.obsidian.md/"),
     ("实时情报与数据采集", "增量缓存与离线兜底", "Stale-While-Revalidate Cache", "本地缓存最近一次真实抓取结果并标明抓取时间，断网时仍可回看历史情报。", "P2 情报缓存层", 3, "P2 规划", "https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Cache-Control"),
-    ("实时情报与数据采集", "关键词雷达过滤器", "Topic Keyword Filter", "等你确定前沿科技关注方向后，按关键词高亮或筛出最值得看的条目。", "P2 雷达筛选配置", 4, "P2 待你定主题", "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide/Regular_expressions"),
+    ("实时情报与数据采集", "关键词雷达过滤器", "Topic Keyword Filter", "等你确定前沿科技关注方向后，按关键词高亮或筛出最值得看的条目。", "P2 雷达筛选配置", 4, "P2 落地", "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide/Regular_expressions"),
+    ("实时情报与数据采集", "上报降噪与价值排序", "Escalation Filter & Case Ranking", "过滤低价值噪音（Not for human escalation），仅把高相关/高热度情报置顶呈报给指挥官。", "P2 情报三路分级置顶", 5, "P2 落地", "https://metr.org/"),
 
     # 8. 运维、代理与安全隔离 (11)
     ("运维、代理与安全隔离", "代理内核控制接口", "Mihomo / Clash REST Controller", "通过 127.0.0.1:9097 查询节点、测速并切换英国节点，实现一键上网就绪。", "src/main/vpn/clash.ts", 5, "P1 已落地", "https://wiki.metacubex.one/api/"),
@@ -129,7 +134,7 @@ TERMS: list[tuple[str, str, str, str, str, int, str, str]] = [
     ("运维、代理与安全隔离", "零敏感信息公开仓", "Public Repo Sanitization Gate", "推送公开仓库前自动校验 git ls-files，确保不含 config.local.*、密钥和个人路径。", "推送前门禁检查", 5, "P1 已落地", "https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository"),
 ]
 
-assert len(TERMS) == 100, f"Expected 100 terms, got {len(TERMS)}"
+assert len(TERMS) == 105, f"Expected 105 terms, got {len(TERMS)}"
 
 FONT_NAME = "Microsoft YaHei"
 HEADER_FILL = PatternFill("solid", fgColor="1B365D")

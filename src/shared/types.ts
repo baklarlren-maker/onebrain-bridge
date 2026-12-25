@@ -17,7 +17,7 @@ export type NativeSlotId =
   | 'githubDesktop'
   | 'feishuMinutes' // 飞书桌面原生窗口（妙记）
 
-/** 网页 / HUD 格位（P2 接入内容，P1 为占位） */
+/** 网页 / HUD 格位 */
 export type WebSlotId = 'feishuWiki' | 'githubHome' | 'xList' | 'trending' | 'radar'
 
 export type SlotId = NativeSlotId | WebSlotId
@@ -28,6 +28,9 @@ export type LayoutMode = 'deck' | 'panorama' | 'dual'
 export type ShellRole = 'single' | 'primary' | 'secondary'
 export type DeckId = 1 | 2 | 3 | 4
 export type PresetId = 'default' | 'focus-code' | 'meeting'
+
+export type ThemeId = 'deep-space' | 'holo-blueprint' | 'mars-outpost'
+export type FxTier = 'high' | 'mid' | 'low'
 
 export interface LayoutInput {
   width: number
@@ -82,6 +85,12 @@ export const PRESET_LABELS: Record<PresetId, string> = {
   meeting: '会议转写'
 }
 
+export const THEME_LABELS: Record<ThemeId, string> = {
+  'deep-space': '深空舰桥',
+  'holo-blueprint': '全息蓝图',
+  'mars-outpost': '火星基地'
+}
+
 export type BootStatus = 'pending' | 'running' | 'ok' | 'warn' | 'fail'
 
 export interface BootItem {
@@ -117,6 +126,64 @@ export interface RepoStatus {
   error?: string
 }
 
+export interface ProjectCardData {
+  id: string
+  name: string
+  repoPath: string
+  vaultName?: string
+  branch?: string
+  ahead: number
+  behind: number
+  changes: number
+  commits: Array<{ hash: string; subject: string; date: string }>
+  lastActive?: string
+  stageSummary?: string
+  inboxCount?: number
+  continuePrompt: string
+  error?: string
+}
+
+export type IntelSourceKind = 'trending' | 'github-rising' | 'hn' | 'hf' | 'arxiv' | 'local-insight'
+
+export interface IntelItem {
+  id: string
+  source: IntelSourceKind
+  title: string
+  url: string
+  summary?: string
+  meta?: string
+  score: number
+  escalated: boolean
+  fetchedAt: string
+}
+
+export interface IntelBundle {
+  trending: IntelItem[]
+  radar: IntelItem[]
+  updatedAt?: string
+  errors: Record<string, string>
+}
+
+export interface BoardEntry {
+  id: string
+  ts: string
+  from: string
+  to: string
+  kind: 'dispatch' | 'continue' | 'intel' | 'minutes' | 'system'
+  text: string
+  status: 'queued' | 'pasted' | 'sent' | 'done'
+  link?: string
+}
+
+export interface FxEvent {
+  id: number
+  type: 'beam' | 'warp' | 'teleport' | 'handoff'
+  fromSlot?: SlotId
+  toSlot?: SlotId
+  label?: string
+  ts: number
+}
+
 export interface ShellState {
   mode: LayoutMode
   role: ShellRole
@@ -129,6 +196,18 @@ export interface ShellState {
   dock: Partial<Record<NativeSlotId, DockInfo>>
   vpn: VpnState
   repos: RepoStatus[]
+  projects: ProjectCardData[]
+  intel: IntelBundle
+  board: BoardEntry[]
+  miniSlot: SlotId | null
+  theme: ThemeId
+  fxTier: 'auto' | FxTier
+  effectiveFxTier: FxTier
+  sound: boolean
+  onBattery: boolean
+  webUrls: { feishuWiki: string; githubHome: string; xList: string }
+  bridgePort?: number
+  lastFx: FxEvent | null
   tagline: string
   machine: string
 }

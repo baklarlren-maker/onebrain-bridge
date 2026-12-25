@@ -19,7 +19,7 @@ def main() -> int:
     assert "分类统计概览" in wb.sheetnames, "缺少概览工作表"
 
     ws = wb["星桥专业术语表"]
-    assert ws.max_row == 101, f"期望 101 行（表头+100条），实际 {ws.max_row}"
+    assert ws.max_row == 106, f"期望 106 行（表头+105条），实际 {ws.max_row}"
     assert ws.freeze_panes == "A2", "未冻结首行"
     assert ws.auto_filter.ref is not None, "未开启筛选"
 
@@ -65,7 +65,7 @@ def main() -> int:
         return 1
 
     print(
-        f"CHECK_PASS: 100 terms verified, 0 empty cells, 100 clickable HTTPS links, "
+        f"CHECK_PASS: 105 terms verified, 0 empty cells, 105 clickable HTTPS links, "
         f"{formula_count} dynamic formulas, Microsoft YaHei + freeze + filter + DataBar OK"
     )
     return 0
