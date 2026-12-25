@@ -8,6 +8,7 @@ export interface ShortcutHandlers {
   onRedockAll: () => void
   onAssembleBridge: () => void
   onRestoreToBridge: () => void
+  onToggleObservatory: () => void
   onToggleBridgeVisibility: () => void
 }
 
@@ -40,6 +41,7 @@ export function registerBridgeShortcuts(handlers: ShortcutHandlers): ShortcutReg
   // 严禁使用 Ctrl+Alt+Z（被中文 Windows 腾讯 QQ 默认抢占），全面切换至零冲突 Ctrl+Alt+End
   bind('CommandOrControl+Alt+End', () => handlers.onRestoreToBridge())
   bind('CommandOrControl+Alt+Home', () => handlers.onAssembleBridge())
+  bind('CommandOrControl+Alt+Shift+G', () => handlers.onToggleObservatory())
   bind('CommandOrControl+Alt+Shift+R', () => handlers.onRedockAll())
   bind('CommandOrControl+Alt+Space', () => handlers.onToggleBridgeVisibility())
 

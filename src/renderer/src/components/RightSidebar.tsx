@@ -1,15 +1,26 @@
-import React, { useMemo } from 'react'
+import React, { useMemo, useState } from 'react'
 import {
   BOARD_NEXT_STATUS,
   BOARD_STATUS_LABELS,
   SLOT_LABELS,
-  type BoardEntry
+  type BoardEntry,
+  type NativeSlotId
 } from '@shared/types'
 import { useBridgeStore } from '../store/useBridgeStore'
 import { playSfx } from '../sound'
 import { SteComposer } from './SteComposer'
 import { TiltCard } from './TiltCard'
 import { TopologyGraph } from './TopologyGraph'
+
+function resolveTargetSlot(to: string): NativeSlotId {
+  const low = to.toLowerCase()
+  if (low.includes('豆包') || low.includes('doubao')) return 'doubao'
+  if (low.includes('gemini')) return 'gemini'
+  if (low.includes('obsidian')) return 'obsidian'
+  if (low.includes('github')) return 'githubDesktop'
+  if (low.includes('飞书') || low.includes('妙记')) return 'feishuMinutes'
+  return 'command'
+}
 
 export const RightSidebar: React.FC = React.memo(() => {
   const layout = useBridgeStore((s) => s.state?.layout)
@@ -27,6 +38,8 @@ export const RightSidebar: React.FC = React.memo(() => {
   const setGuideTab = useBridgeStore((s) => s.setGuideTab)
   const setTopoExpanded = useBridgeStore((s) => s.setTopoExpanded)
   const setDemoOpen = useBridgeStore((s) => s.setDemoOpen)
+  const setActiveTaskEntryId = useBridgeStore((s) => s.setActiveTaskEntryId)
+  const setGitModalRepoPath = useBridgeStore((s) => s.setGitModalRepoPath)
   const selectedNode = useBridgeStore((s) => s.selectedEnsembleNode)
   const setSelectedNode = useBridgeStore((s) => s.setSelectedEnsembleNode)
   const sidebarDrawerOpen = useBridgeStore((s) => s.sidebarDrawerOpen)
@@ -35,15 +48,21 @@ export const RightSidebar: React.FC = React.memo(() => {
   const triggerCooling = useBridgeStore((s) => s.triggerCooling)
   const flashToast = useBridgeStore((s) => s.flashToast)
 
+  const [boardFilter, setBoardFilter] = useState<'open' | 'done'>('open')
+
   const sharedEnsembles = useMemo(
     () => ensembles.filter((e) => e.role === 'shared'),
     [ensembles]
   )
 
+  const openCount = useMemo(() => board.filter((b) => b.status !== 'done').length, [board])
+  const doneCount = board.length - openCount
+
   const filteredBoard = useMemo(() => {
-    if (!selectedNode) return board
+    const byState = board.filter((b) => (boardFilter === 'open' ? b.status !== 'done' : b.status === 'done'))
+    if (!selectedNode) return byState
     const key = selectedNode.toLowerCase()
-    return board.filter((b) => {
+    return byState.filter((b) => {
       const hay = `${b.ensembleId ?? ''} ${b.from} ${b.to} ${b.kind} ${b.text}`.toLowerCase()
       if (key === 'board') return true
       if (key === 'commander') return hay.includes('指挥官') || hay.includes('ste') || hay.includes('星桥')
@@ -55,21 +74,20 @@ export const RightSidebar: React.FC = React.memo(() => {
       if (key === 'command') return hay.includes('总控') || hay.includes('command')
       return hay.includes(key)
     })
-  }, [board, selectedNode])
+  }, [board, boardFilter, selectedNode])
 
   if (!layout) return null
   const enableTilt = fxTier === 'high'
 
-  const handleReturnReview = async (entry: BoardEntry): Promise<void> => {
-    const prompt = `【任务板回流复盘】请复盘任务 #${entry.id}（${entry.from} → ${entry.to}）：\n${entry.text}\n请对照验收标准给出当前缺口与下一步精确动作。`
+  const handleRerunEntry = async (entry: BoardEntry): Promise<void> => {
     const res = await window.starbridge.dispatchText({
-      to: 'command',
-      text: prompt,
-      from: '任务板回流',
-      ensembleId: entry.ensembleId ?? 'command',
-      kind: 'review'
+      to: resolveTargetSlot(entry.to),
+      text: entry.text,
+      from: entry.from,
+      ensembleId: entry.ensembleId,
+      kind: entry.kind
     })
-    flashToast(res.detail ?? '已送回总控复盘')
+    flashToast(res.detail ?? '已重新派发至目标窗口')
   }
 
   const handleM8Audit = async (entry: BoardEntry): Promise<void> => {
@@ -84,7 +102,7 @@ export const RightSidebar: React.FC = React.memo(() => {
     flashToast(res.detail ?? '已派发 M8 独立审稿至 Gemini')
   }
 
-  // 右侧栏收折为 14px 磁吸边轨模式（豆包 + Gemini 小屏零溢出并排时自动启用）
+  // 右侧栏收折为 14px 磁吸边轨模式
   if (layout.regions.sidebarRail) {
     const rail = layout.regions.sidebarRail
     return (
@@ -97,7 +115,7 @@ export const RightSidebar: React.FC = React.memo(() => {
         >
           <span className="edge-rail-arrow">{sidebarDrawerOpen ? '▸' : '◂'}</span>
           <span className="edge-rail-label">侧栏</span>
-          {board.length > 0 && <span className="edge-rail-badge">{board.length}</span>}
+          {openCount > 0 && <span className="edge-rail-badge">{openCount}</span>}
         </button>
 
         {sidebarDrawerOpen && (
@@ -108,7 +126,7 @@ export const RightSidebar: React.FC = React.memo(() => {
                 <div style={{ display: 'flex', gap: 4 }}>
                   <button
                     className="mini-btn accent"
-                    title="固定展开侧栏（小屏下上方将切回单窗大格）"
+                    title="固定展开侧栏"
                     onClick={() => {
                       setSidebarDrawerOpen(false)
                       void window.starbridge.setSidebarCollapsed(false)
@@ -127,9 +145,16 @@ export const RightSidebar: React.FC = React.memo(() => {
                   <div key={p.id} className="repo-card">
                     <div className="repo-card-top">
                       <span className="repo-name">{p.name}</span>
-                      <span className="repo-badges">
+                      <button
+                        className="repo-badges repo-badge-btn"
+                        title="点击打开 Git 确认面板（Fetch / Pull / Commit / Push / GitHub Desktop）"
+                        onClick={() => {
+                          setSidebarDrawerOpen(false)
+                          setGitModalRepoPath(p.repoPath)
+                        }}
+                      >
                         {p.error ? '异常' : `↑${p.ahead} ↓${p.behind} ✎${p.changes}`}
-                      </span>
+                      </button>
                     </div>
                     <div className="repo-actions">
                       <button
@@ -156,19 +181,32 @@ export const RightSidebar: React.FC = React.memo(() => {
                       </button>
                       <button
                         className="mini-btn"
-                        onClick={() => void window.starbridge.openRepoInDesktop(p.repoPath)}
+                        onClick={() => {
+                          setSidebarDrawerOpen(false)
+                          setGitModalRepoPath(p.repoPath)
+                        }}
                       >
-                        GH
+                        Git确认
                       </button>
                     </div>
                   </div>
                 ))}
 
                 <div className="drawer-section-title" style={{ marginTop: 6 }}>
-                  共享编队 & STE 派单器
+                  <span>共享编队 & 主 Agent 自动分诊</span>
+                  <button
+                    className="mini-btn accent"
+                    onClick={async () => {
+                      setSidebarDrawerOpen(false)
+                      const res = await window.starbridge.dispatchAutoTriage()
+                      flashToast(res.detail ?? '已发给主 Agent 自动接管')
+                    }}
+                  >
+                    🤖 接管待办({openCount})
+                  </button>
                 </div>
                 {sharedEnsembles.length > 0 && (
-                  <div className="shared-ensemble-strip">
+                  <div className="shared-ensemble-grid">
                     {sharedEnsembles.map((ens) => (
                       <button
                         key={ens.id}
@@ -222,7 +260,7 @@ export const RightSidebar: React.FC = React.memo(() => {
 
   return (
     <>
-      {/* 右侧栏 1：项目进度卡 & METR 共享编队任务板 */}
+      {/* 右侧栏 1：项目进度卡 & METR 共享任务板（主 Agent 自治闭环） */}
       {layout.regions.sidebarProjects && (
         <aside
           className="hud-box side-panel"
@@ -245,7 +283,7 @@ export const RightSidebar: React.FC = React.memo(() => {
                 className={`side-tab ${projTab === 'board' ? 'active' : ''}`}
                 onClick={() => setProjTab('board')}
               >
-                任务板({board.length})
+                任务板({openCount})
               </button>
             </div>
             <div style={{ display: 'flex', gap: 3, flexShrink: 0 }}>
@@ -268,7 +306,7 @@ export const RightSidebar: React.FC = React.memo(() => {
               </button>
               <button
                 className="mini-btn"
-                title="收折右侧栏为 14px 磁吸边轨（为并排主战区腾出宽度）"
+                title="收折右侧栏为 14px 磁吸边轨"
                 onClick={() => void window.starbridge.setSidebarCollapsed(true)}
               >
                 ▸
@@ -282,9 +320,13 @@ export const RightSidebar: React.FC = React.memo(() => {
                 <TiltCard key={p.id} enabled={enableTilt} className="repo-card">
                   <div className="repo-card-top">
                     <span className="repo-name">{p.name}</span>
-                    <span className="repo-badges">
+                    <button
+                      className="repo-badges repo-badge-btn"
+                      title="点击弹出 Git 确认面板（联通 GitHub Desktop / Fetch / Pull / Commit / Push）"
+                      onClick={() => setGitModalRepoPath(p.repoPath)}
+                    >
                       {p.error ? '异常' : `↑${p.ahead} ↓${p.behind} ✎${p.changes}`}
-                    </span>
+                    </button>
                   </div>
                   {p.stageSummary && (
                     <div className="stage-pill" title={p.stageSummary}>
@@ -334,7 +376,8 @@ export const RightSidebar: React.FC = React.memo(() => {
                     </button>
                     <button
                       className="mini-btn"
-                      onClick={() => void window.starbridge.openRepoInDesktop(p.repoPath)}
+                      title="打开仓库同步确认面板（联通 GitHub Desktop）"
+                      onClick={() => setGitModalRepoPath(p.repoPath)}
                     >
                       GH
                     </button>
@@ -353,9 +396,53 @@ export const RightSidebar: React.FC = React.memo(() => {
             </div>
           ) : (
             <div className="side-content">
-              {/* METR 珊瑚红 Shared 共享编队一键触发栏 */}
+              {/* 附件 8 升级：主 Agent 一键智能接管分诊 + 待办/已结案筛选 + 清空已结案 */}
+              <div className="board-control-strip">
+                <button
+                  className="mini-btn accent board-triage-cta"
+                  title="把全部未结案任务与 Git 实况打包交给左侧反重力主 Agent 按 L1/L2/L3 护栏自动处理并回写状态"
+                  onClick={async () => {
+                    playSfx('click', sound)
+                    const res = await window.starbridge.dispatchAutoTriage()
+                    flashToast(res.detail ?? '已交给主 Agent 智能分诊')
+                  }}
+                >
+                  🤖 主 Agent 智能接管 ({openCount})
+                </button>
+              </div>
+
+              <div className="board-filter-row">
+                <div style={{ display: 'flex', gap: 3 }}>
+                  <button
+                    className={`mini-btn ${boardFilter === 'open' ? 'accent' : ''}`}
+                    onClick={() => setBoardFilter('open')}
+                  >
+                    待办({openCount})
+                  </button>
+                  <button
+                    className={`mini-btn ${boardFilter === 'done' ? 'accent' : ''}`}
+                    onClick={() => setBoardFilter('done')}
+                  >
+                    已结案({doneCount})
+                  </button>
+                </div>
+                {doneCount > 0 && (
+                  <button
+                    className="mini-btn"
+                    title="一键清理所有已结案任务"
+                    onClick={async () => {
+                      const n = await window.starbridge.clearDoneBoard()
+                      flashToast(`🧹 已清理 ${n} 条已结案任务`)
+                    }}
+                  >
+                    清已结案
+                  </button>
+                )}
+              </div>
+
+              {/* 2×2 紧致 METR 珊瑚红共享编队 */}
               {sharedEnsembles.length > 0 && (
-                <div className="shared-ensemble-strip" title="METR 共享编队（全项目通用工具链）">
+                <div className="shared-ensemble-grid" title="METR 共享编队（全项目通用工具链）">
                   {sharedEnsembles.map((ens) => (
                     <button
                       key={ens.id}
@@ -389,8 +476,10 @@ export const RightSidebar: React.FC = React.memo(() => {
               {filteredBoard.length === 0 ? (
                 <div style={{ color: 'var(--muted)', fontSize: 11, paddingTop: 6 }}>
                   {selectedNode
-                    ? '该编队暂无任务留痕，点击上方「× 清除」查看全部记录。'
-                    : '共享任务板暂无记录。发起 STE 派单或点击【立即继续】会自动留痕。'}
+                    ? '该编队暂无对应记录，点上方「× 清除」看全部。'
+                    : boardFilter === 'open'
+                      ? '✓ 当前无未结案待办。发起派单或点项目【立即继续】会自动入列。'
+                      : '暂无已结案归档任务。'}
                 </div>
               ) : (
                 filteredBoard.map((b) => {
@@ -398,14 +487,24 @@ export const RightSidebar: React.FC = React.memo(() => {
                   return (
                     <div key={b.id} className={`board-item status-${b.status}`}>
                       <div className="board-meta">
-                        <span>
+                        <span className="board-route" title={`${b.from} → ${b.to}`}>
                           {b.from} → {b.to}
                         </span>
                         <span className={`board-status-badge s-${b.status}`}>
                           {BOARD_STATUS_LABELS[b.status]}
                         </span>
                       </div>
-                      <div className="board-text">{b.text}</div>
+                      <button
+                        className="board-title-btn"
+                        title="点击展开详情与完整操作确认面板"
+                        onClick={() => setActiveTaskEntryId(b.id)}
+                      >
+                        {b.title ?? b.text.slice(0, 32)}
+                      </button>
+                      <div className="board-text clamp-2" onClick={() => setActiveTaskEntryId(b.id)}>
+                        {b.text}
+                      </div>
+                      {b.resolution && <div className="board-resolution">✓ {b.resolution}</div>}
                       {b.artifacts && b.artifacts.length > 0 && (
                         <div className="board-artifacts">
                           {b.artifacts.map((art) => (
@@ -421,28 +520,42 @@ export const RightSidebar: React.FC = React.memo(() => {
                         </div>
                       )}
                       <div className="board-actions">
+                        <button
+                          className="mini-btn accent"
+                          title="重新派发至目标窗口执行"
+                          onClick={() => void handleRerunEntry(b)}
+                        >
+                          ▶ 执行
+                        </button>
                         {b.status !== 'done' && (
                           <button
                             className="mini-btn"
-                            title={`推进状态至：${BOARD_STATUS_LABELS[nextStatus]}`}
-                            onClick={() => void window.starbridge.advanceBoardStatus(b.id)}
+                            title={`一键标为已结案（或右键推进至：${BOARD_STATUS_LABELS[nextStatus]}）`}
+                            onClick={() => void window.starbridge.updateBoardStatus(b.id, 'done')}
+                            onContextMenu={(e) => {
+                              e.preventDefault()
+                              void window.starbridge.advanceBoardStatus(b.id)
+                            }}
                           >
-                            → {BOARD_STATUS_LABELS[nextStatus]}
+                            ✓ 结案
                           </button>
                         )}
-                        <button
-                          className="mini-btn"
-                          title="将此任务送回反重力总控复盘"
-                          onClick={() => void handleReturnReview(b)}
-                        >
-                          总控复盘
-                        </button>
                         <button
                           className="mini-btn shared-btn"
                           title="调用 M8 独立苛刻审稿交由 Gemini 挑刺"
                           onClick={() => void handleM8Audit(b)}
                         >
-                          M8 挑刺
+                          M8
+                        </button>
+                        <button
+                          className="mini-btn"
+                          title="删除此条任务记录"
+                          onClick={async () => {
+                            await window.starbridge.deleteBoardEntry(b.id)
+                            flashToast(`🗑 已删除工单 #${b.id}`)
+                          }}
+                        >
+                          🗑
                         </button>
                       </div>
                     </div>
@@ -507,7 +620,7 @@ export const RightSidebar: React.FC = React.memo(() => {
         </aside>
       )}
 
-      {/* 右侧栏 3：交互式 METR 力导向星图 + v4 零冲突快捷键指引 */}
+      {/* 右侧栏 3：交互式 METR 力导向星图 + v4.4 零冲突快捷键指引 */}
       {layout.regions.sidebarGuide && (
         <aside
           className="hud-box side-panel"
@@ -555,23 +668,23 @@ export const RightSidebar: React.FC = React.memo(() => {
               <>
                 <ul className="guide-list">
                   <li>
-                    <span>一键召回并归位完整星桥</span>
+                    <span>一键全启并归位完整星桥</span>
                     <kbd>Ctrl+Alt+Home</kbd>
+                  </li>
+                  <li>
+                    <span>深空星海观景 ↔ 工作区</span>
+                    <kbd>Ctrl+Alt+Shift+G</kbd>
                   </li>
                   <li>
                     <span>切换 4 块甲板（零冲突）</span>
                     <kbd>Ctrl+Alt+1~4</kbd>
                   </li>
                   <li>
-                    <span>舰桥聚焦时单键切甲板</span>
-                    <kbd>1 / 2 / 3 / 4</kbd>
-                  </li>
-                  <li>
                     <span>宽窗焦点快切 5 大工具</span>
                     <kbd>Alt+Shift+1~5</kbd>
                   </li>
                   <li>
-                    <span>退出全屏 / 缩回星桥（零QQ冲突）</span>
+                    <span>退出全屏 / 缩回星桥</span>
                     <kbd>Ctrl+Alt+End</kbd>
                   </li>
                   <li>
@@ -582,17 +695,9 @@ export const RightSidebar: React.FC = React.memo(() => {
                     <span>强制重新吸附全部窗口</span>
                     <kbd>Ctrl+Alt+Shift+R</kbd>
                   </li>
-                  <li>
-                    <span>同格归位 / 跨格互换</span>
-                    <kbd>青环吸回 · 金环互换</kbd>
-                  </li>
-                  <li>
-                    <span>点右上角 ✕ 行为</span>
-                    <kbd>收进托盘不杀进程</kbd>
-                  </li>
                 </ul>
                 <div style={{ fontSize: 10, color: 'var(--muted)', marginTop: 4, lineHeight: 1.45 }}>
-                  Bridge：{bridgePort ? `127.0.0.1:${bridgePort}` : '未启动'} · 右键系统托盘图标可彻底退出并释放全部窗口。
+                  Bridge：{bridgePort ? `127.0.0.1:${bridgePort}` : '未启动'} · 右键系统托盘可彻底退出。
                 </div>
               </>
             )}

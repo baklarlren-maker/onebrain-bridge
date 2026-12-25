@@ -1,10 +1,31 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { BOARD_NEXT_STATUS, type BoardEntry, type BoardStatus } from '../shared/types'
+import {
+  BOARD_NEXT_STATUS,
+  type BoardEntry,
+  type BoardRiskLevel,
+  type BoardStatus
+} from '../shared/types'
+
+const DEDUP_WINDOW_MS = 120_000
+
+function stripCtrl(s: string): string {
+  return s.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
+}
+
+export function deriveBoardTitle(text: string, fallback = '舰桥任务'): string {
+  const firstLine = stripCtrl(text)
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find(Boolean)
+  if (!firstLine) return fallback
+  const cleaned = firstLine.replace(/^【([^】]+)】\s*/, '$1 · ').replace(/\s+/g, ' ').trim()
+  return cleaned.length > 36 ? `${cleaned.slice(0, 35)}…` : cleaned
+}
 
 /**
- * METR 启发 · 舰桥共享任务留言板（5 态状态机 + 产物挂载 + 损坏行自愈）
+ * METR 启发 · 舰桥共享任务留言板（5 态状态机 + 120s 防刷屏去重 + 删除/清空 + 产物与结论回写）
  * 生命周期：queued(待派发) -> pasted(待确认) -> running(执行中) -> review(待验收) -> done(已结案)
  */
 export class MessageBoard {
@@ -27,8 +48,11 @@ export class MessageBoard {
       const byId = new Map<string, BoardEntry>()
       for (const line of lines) {
         try {
-          const item = JSON.parse(line) as BoardEntry
-          if (item?.id && typeof item.text === 'string') {
+          const item = JSON.parse(line) as BoardEntry & { _deleted?: boolean }
+          if (item?.id && item._deleted) {
+            byId.delete(item.id)
+          } else if (item?.id && typeof item.text === 'string') {
+            if (!item.title) item.title = deriveBoardTitle(item.text, `${item.from} → ${item.to}`)
             byId.set(item.id, item)
           } else {
             this.corruptedLinesSkipped += 1
@@ -51,23 +75,58 @@ export class MessageBoard {
     return this.entries.slice(-limit).reverse()
   }
 
+  listOpen(limit = 40): BoardEntry[] {
+    return this.entries
+      .filter((e) => e.status !== 'done')
+      .slice(-limit)
+      .reverse()
+  }
+
   getById(id: string): BoardEntry | undefined {
     return this.entries.find((e) => e.id === id)
   }
 
   append(input: Omit<BoardEntry, 'id' | 'ts'> & { id?: string; ts?: string }): BoardEntry {
-    // 剥离 NUL 与不可见控制字符（保留换行与制表），防止板载日志污染
-    const stripCtrl = (s: string): string => s.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
     const cleanText = stripCtrl(String(input.text ?? '')).slice(0, 600)
+    const from = stripCtrl(String(input.from || '舰桥')).slice(0, 48)
+    const to = stripCtrl(String(input.to || '全体')).slice(0, 48)
+    const nowIso = input.ts ?? new Date().toISOString()
+    const nowMs = Date.parse(nowIso) || Date.now()
+
+    // 120 秒内相同来源/目标/正文的未结案任务自动去重更新，彻底避免连点堆垃圾
+    if (!input.id) {
+      const dup = [...this.entries]
+        .reverse()
+        .find(
+          (e) =>
+            e.status !== 'done' &&
+            e.from === from &&
+            e.to === to &&
+            e.text === cleanText &&
+            Math.abs(nowMs - (Date.parse(e.ts) || 0)) <= DEDUP_WINDOW_MS
+        )
+      if (dup) {
+        dup.ts = nowIso
+        dup.status = input.status
+        if (input.resolution) dup.resolution = stripCtrl(input.resolution).slice(0, 240)
+        if (input.riskLevel) dup.riskLevel = input.riskLevel
+        this.persistLine(dup)
+        return dup
+      }
+    }
+
     const entry: BoardEntry = {
       id: input.id ?? crypto.randomBytes(4).toString('hex'),
-      ts: input.ts ?? new Date().toISOString(),
-      from: stripCtrl(String(input.from || '舰桥')).slice(0, 48),
-      to: stripCtrl(String(input.to || '全体')).slice(0, 48),
+      ts: nowIso,
+      from,
+      to,
       ensembleId: input.ensembleId,
       kind: input.kind,
+      title: input.title ? stripCtrl(input.title).slice(0, 48) : deriveBoardTitle(cleanText, `${from} → ${to}`),
       text: cleanText,
       status: input.status,
+      riskLevel: input.riskLevel,
+      resolution: input.resolution ? stripCtrl(input.resolution).slice(0, 240) : undefined,
       artifacts: input.artifacts?.filter(Boolean).slice(0, 6),
       link: input.link
     }
@@ -80,9 +139,33 @@ export class MessageBoard {
   }
 
   updateStatus(id: string, status: BoardStatus): BoardEntry | null {
+    return this.updateEntry(id, { status })
+  }
+
+  updateEntry(
+    id: string,
+    patch: {
+      status?: BoardStatus
+      resolution?: string
+      artifacts?: string[]
+      riskLevel?: BoardRiskLevel
+    }
+  ): BoardEntry | null {
     const found = this.entries.find((e) => e.id === id)
     if (!found) return null
-    found.status = status
+    if (patch.status) found.status = patch.status
+    if (typeof patch.resolution === 'string') {
+      found.resolution = stripCtrl(patch.resolution).trim().slice(0, 240) || undefined
+    }
+    if (patch.riskLevel) found.riskLevel = patch.riskLevel
+    if (Array.isArray(patch.artifacts)) {
+      const merged = [...(found.artifacts ?? [])]
+      for (const a of patch.artifacts) {
+        const clean = stripCtrl(String(a ?? '')).trim()
+        if (clean && !merged.includes(clean)) merged.push(clean)
+      }
+      found.artifacts = merged.slice(0, 6)
+    }
     this.persistLine(found)
     return found
   }
@@ -99,12 +182,23 @@ export class MessageBoard {
   attachArtifact(id: string, artifactPath: string): BoardEntry | null {
     const found = this.entries.find((e) => e.id === id)
     if (!found || !artifactPath.trim()) return null
-    const existing = found.artifacts ?? []
-    if (!existing.includes(artifactPath.trim())) {
-      found.artifacts = [...existing, artifactPath.trim()].slice(0, 6)
-      this.persistLine(found)
-    }
-    return found
+    return this.updateEntry(id, { artifacts: [artifactPath.trim()] })
+  }
+
+  deleteEntry(id: string): boolean {
+    const idx = this.entries.findIndex((e) => e.id === id)
+    if (idx < 0) return false
+    this.entries.splice(idx, 1)
+    this.compactAtomic()
+    return true
+  }
+
+  clearDone(): number {
+    const before = this.entries.length
+    this.entries = this.entries.filter((e) => e.status !== 'done')
+    const removed = before - this.entries.length
+    if (removed > 0) this.compactAtomic()
+    return removed
   }
 
   private persistLine(entry: BoardEntry): void {
@@ -123,7 +217,8 @@ export class MessageBoard {
   private compactAtomic(): void {
     try {
       fs.mkdirSync(path.dirname(this.filePath), { recursive: true })
-      const payload = this.entries.map((e) => JSON.stringify(e)).join('\n') + (this.entries.length ? '\n' : '')
+      const payload =
+        this.entries.map((e) => JSON.stringify(e)).join('\n') + (this.entries.length ? '\n' : '')
       const tmp = `${this.filePath}.tmp.${process.pid}.${Date.now()}`
       fs.writeFileSync(tmp, payload, 'utf-8')
       try {

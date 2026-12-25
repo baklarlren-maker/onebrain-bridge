@@ -84,6 +84,7 @@ export interface PersistedLayoutPrefs {
   activeUtilSlot?: UtilSlotId
   sidebarCollapsed?: boolean
   pillPos?: { x: number; y: number }
+  slotRepoBindings?: Partial<Record<NativeSlotId, string[]>>
   theme?: UiConfig['theme']
   fxTier?: UiConfig['fxTier']
   companionStyle?: CompanionStyle

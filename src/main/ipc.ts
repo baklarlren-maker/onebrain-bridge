@@ -1,14 +1,17 @@
-// IPC 强类型路由层（从 index.ts 解耦全部渲染层调用入口）
+// IPC 强类型路由层（全量运行时白名单校验，从 index.ts 解耦渲染层入口）
 import { BrowserWindow, ipcMain } from 'electron'
 import {
   FOCUS_TOOL_SLOTS,
   NATIVE_SLOTS,
   UTIL_SLOTS,
   type BoardEntry,
+  type BoardStatus,
   type CompanionStyle,
   type DeckId,
   type FocusToolSlotId,
   type FxTier,
+  type GitRepoActionKind,
+  type GitRepoActionResult,
   type LayoutMode,
   type NativeSlotId,
   type PresetId,
@@ -36,6 +39,8 @@ const VALID_FX_TIERS = new Set<string>(['auto', 'high', 'mid', 'low'])
 const VALID_COMPANIONS = new Set<string>(['auto', 'astronaut', 'mech-bot', 'off'])
 const VALID_WEB_SLOTS = new Set<string>(['feishuWiki', 'githubHome', 'xList'])
 const VALID_WIN_ACTIONS = new Set<string>(['minimize', 'maximize', 'close', 'quit'])
+const VALID_GIT_ACTIONS = new Set<string>(['fetch', 'pull', 'commit', 'push', 'open-desktop'])
+const VALID_BOARD_STATUS = new Set<string>(['queued', 'pasted', 'running', 'review', 'done'])
 
 export interface BridgeIpcController {
   getState: (sender: Electron.WebContents) => ShellState | null
@@ -46,7 +51,9 @@ export interface BridgeIpcController {
   setUtilSlot: (slot: UtilSlotId) => void
   setUtilViewMode: (mode: UtilLayoutPref) => void
   setSidebarCollapsed: (collapsed: boolean) => void
-  popoutPortal: (slot: NativeSlotId | null) => void
+  setObservatoryMode: (open: boolean) => Promise<void>
+  activateSingleTool: (slot: NativeSlotId) => Promise<{ ok: boolean; error?: string }>
+  popoutPortal: (slot: NativeSlotId | null) => Promise<void>
   moveReturnPill: (dx: number, dy: number, persist?: boolean) => void
   dismissReturnPill: () => void
   assembleBridge: (opts?: { launchMissing?: boolean }) => Promise<{
@@ -74,7 +81,11 @@ export interface BridgeIpcController {
   }) => Promise<{ ok: boolean; detail?: string }>
   postBoardNote: (text: string, to?: string, ensembleId?: string) => void
   advanceBoardStatus: (id: string) => void
+  updateBoardStatus: (id: string, status: BoardStatus) => void
+  deleteBoardEntry: (id: string) => boolean
+  clearDoneBoard: () => number
   attachBoardArtifact: (id: string, artifactPath: string) => void
+  dispatchAutoTriage: () => Promise<{ ok: boolean; detail?: string }>
   triggerEnsemble: (ensembleId: string) => Promise<{ ok: boolean; detail?: string }>
   openObsidianVault: (vaultName: string) => Promise<void>
   openExternal: (target: string) => Promise<void>
@@ -84,6 +95,8 @@ export interface BridgeIpcController {
   moveRepo: (index: number, dir: 'up' | 'down') => Promise<void>
   addRepoDialog: () => Promise<{ added: boolean; name?: string }>
   removeRepo: (repoPath: string) => Promise<void>
+  gitRepoAction: (repoPath: string, action: GitRepoActionKind, message?: string) => Promise<GitRepoActionResult>
+  setSlotRepoBindings: (slot: NativeSlotId, repoPaths: string[]) => void
   setOverlayPaused: (senderId: number, paused: boolean) => void
   refreshIntel: () => Promise<void>
   refreshProjects: () => Promise<void>
@@ -126,10 +139,21 @@ export function registerBridgeIpc(ctrl: BridgeIpcController): void {
   ipcMain.handle('bridge:set-sidebar-collapsed', (_e, collapsed: unknown) => {
     if (typeof collapsed === 'boolean') ctrl.setSidebarCollapsed(collapsed)
   })
+  ipcMain.handle('bridge:set-observatory-mode', (_e, open: unknown) => {
+    if (typeof open === 'boolean') return ctrl.setObservatoryMode(open)
+    return undefined
+  })
+  ipcMain.handle('bridge:activate-single-tool', (_e, slot: unknown) => {
+    if (typeof slot === 'string' && VALID_NATIVE_SLOTS.has(slot)) {
+      return ctrl.activateSingleTool(slot as NativeSlotId)
+    }
+    return { ok: false, error: '非法格位参数' }
+  })
   ipcMain.handle('bridge:popout-portal', (_e, slot: unknown) => {
     if (slot === null || (typeof slot === 'string' && VALID_NATIVE_SLOTS.has(slot))) {
-      ctrl.popoutPortal(slot as NativeSlotId | null)
+      return ctrl.popoutPortal(slot as NativeSlotId | null)
     }
+    return undefined
   })
   ipcMain.handle('bridge:move-return-pill', (_e, dx: unknown, dy: unknown, persist?: unknown) => {
     if (typeof dx === 'number' && Number.isFinite(dx) && typeof dy === 'number' && Number.isFinite(dy)) {
@@ -138,7 +162,11 @@ export function registerBridgeIpc(ctrl: BridgeIpcController): void {
   })
   ipcMain.handle('bridge:dismiss-return-pill', () => ctrl.dismissReturnPill())
   ipcMain.handle('bridge:assemble-bridge', (_e, opts?: { launchMissing?: boolean }) =>
-    ctrl.assembleBridge(opts && typeof opts === 'object' ? { launchMissing: Boolean(opts.launchMissing) } : undefined)
+    ctrl.assembleBridge(
+      opts && typeof opts === 'object' && typeof opts.launchMissing === 'boolean'
+        ? { launchMissing: opts.launchMissing }
+        : undefined
+    )
   )
   ipcMain.handle('bridge:set-preset', (_e, next: unknown) => {
     if (typeof next === 'string' && VALID_PRESETS.has(next)) ctrl.setPreset(next as PresetId)
@@ -190,9 +218,20 @@ export function registerBridgeIpc(ctrl: BridgeIpcController): void {
   ipcMain.handle('bridge:advance-board-status', (_e, id: unknown) => {
     if (typeof id === 'string' && id.trim()) ctrl.advanceBoardStatus(id)
   })
+  ipcMain.handle('bridge:update-board-status', (_e, id: unknown, status: unknown) => {
+    if (typeof id === 'string' && id.trim() && typeof status === 'string' && VALID_BOARD_STATUS.has(status)) {
+      ctrl.updateBoardStatus(id.trim(), status as BoardStatus)
+    }
+  })
+  ipcMain.handle('bridge:delete-board-entry', (_e, id: unknown) => {
+    if (typeof id === 'string' && id.trim()) return ctrl.deleteBoardEntry(id.trim())
+    return false
+  })
+  ipcMain.handle('bridge:clear-done-board', () => ctrl.clearDoneBoard())
   ipcMain.handle('bridge:attach-board-artifact', (_e, id: unknown, p: unknown) => {
     if (typeof id === 'string' && typeof p === 'string') ctrl.attachBoardArtifact(id, p)
   })
+  ipcMain.handle('bridge:dispatch-auto-triage', () => ctrl.dispatchAutoTriage())
   ipcMain.handle('bridge:trigger-ensemble', (_e, id: unknown) => {
     if (typeof id === 'string' && id.trim()) return ctrl.triggerEnsemble(id)
     return { ok: false, detail: '非法编队 ID' }
@@ -238,6 +277,18 @@ export function registerBridgeIpc(ctrl: BridgeIpcController): void {
   ipcMain.handle('bridge:remove-repo', (_e, p: unknown) => {
     if (typeof p === 'string' && p.trim()) return ctrl.removeRepo(p)
     return undefined
+  })
+  ipcMain.handle('bridge:git-repo-action', (_e, repoPath: unknown, action: unknown, message?: unknown) => {
+    if (typeof repoPath !== 'string' || !repoPath.trim() || typeof action !== 'string' || !VALID_GIT_ACTIONS.has(action)) {
+      return { ok: false, action: 'fetch' as GitRepoActionKind, repoPath: '', detail: '非法 Git 操作参数' }
+    }
+    return ctrl.gitRepoAction(repoPath.trim(), action as GitRepoActionKind, typeof message === 'string' ? message : undefined)
+  })
+  ipcMain.handle('bridge:set-slot-repo-bindings', (_e, slot: unknown, repoPaths: unknown) => {
+    if (typeof slot === 'string' && VALID_NATIVE_SLOTS.has(slot) && Array.isArray(repoPaths)) {
+      const clean = repoPaths.filter((x): x is string => typeof x === 'string' && Boolean(x.trim())).slice(0, 12)
+      ctrl.setSlotRepoBindings(slot as NativeSlotId, clean)
+    }
   })
   ipcMain.handle('bridge:set-overlay-paused', (e, paused: unknown) => ctrl.setOverlayPaused(e.sender.id, Boolean(paused)))
   ipcMain.handle('bridge:refresh-intel', () => ctrl.refreshIntel())

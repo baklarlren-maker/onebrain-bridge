@@ -6,16 +6,19 @@ import path from 'node:path'
 import {
   NATIVE_SLOTS,
   type BoardEntry,
+  type BoardRiskLevel,
   type BoardStatus,
   type DeckId,
   type FxEvent,
   type NativeSlotId,
+  type RepoStatus,
   type SlotId
 } from '../../shared/types'
 
 const MAX_BODY_BYTES = 24 * 1024
 const VALID_NATIVE_SLOTS = new Set<string>(NATIVE_SLOTS)
 const VALID_BOARD_STATUS = new Set<BoardStatus>(['queued', 'pasted', 'running', 'review', 'done'])
+const VALID_RISK_LEVELS = new Set<BoardRiskLevel>(['L1', 'L2', 'L3'])
 const VALID_BOARD_KINDS = new Set<BoardEntry['kind']>([
   'dispatch',
   'continue',
@@ -43,8 +46,20 @@ export interface BridgeHandlers {
   }) => Promise<{ ok: boolean; entry?: BoardEntry; detail?: string }>
   setDeck: (deck: DeckId) => void
   triggerFx: (fx: Omit<FxEvent, 'id' | 'ts'>) => void
-  listBoard: () => BoardEntry[]
+  listBoard: (openOnly?: boolean) => BoardEntry[]
   postBoard: (entry: Omit<BoardEntry, 'id' | 'ts'>) => BoardEntry
+  updateBoard?: (
+    id: string,
+    patch: {
+      status?: BoardStatus
+      resolution?: string
+      artifacts?: string[]
+      riskLevel?: BoardRiskLevel
+    }
+  ) => BoardEntry | null
+  deleteBoard?: (id: string) => boolean
+  clearDoneBoard?: () => number
+  getGitSummary?: () => RepoStatus[]
 }
 
 export interface BridgeDescriptor {
@@ -55,8 +70,8 @@ export interface BridgeDescriptor {
 }
 
 /**
- * 本地环回派单桥接服务（127.0.0.1 随机端口 + 随机 Bearer 令牌 + 24KB 请求体上限 + 枚举白名单）。
- * 仅对本机有效，令牌写入 %LOCALAPPDATA%\OneBrainBridge\bridge.json（缺省回退系统临时目录，绝不写入仓库），退出自动清理。
+ * 本地环回派单与自治桥接服务（127.0.0.1 随机端口 + 随机 Bearer 令牌 + 24KB 请求体上限 + 枚举白名单）。
+ * 仅对本机有效，令牌写入 %LOCALAPPDATA%\OneBrainBridge\bridge.json，退出自动清理。
  */
 export class LocalBridgeServer {
   private server: http.Server | null = null
@@ -120,8 +135,13 @@ export class LocalBridgeServer {
           res.end(JSON.stringify({ ok: true, ...handlers.getHealth() }))
           return
         }
+        if (req.method === 'GET' && url.pathname === '/git/summary') {
+          res.end(JSON.stringify({ ok: true, repos: handlers.getGitSummary?.() ?? [] }))
+          return
+        }
         if (req.method === 'GET' && url.pathname === '/board') {
-          res.end(JSON.stringify({ ok: true, entries: handlers.listBoard() }))
+          const openOnly = url.searchParams.get('status') === 'open'
+          res.end(JSON.stringify({ ok: true, entries: handlers.listBoard(openOnly) }))
           return
         }
         if (req.method === 'POST' && url.pathname === '/board') {
@@ -133,15 +153,70 @@ export class LocalBridgeServer {
             res.end(JSON.stringify({ ok: false, error: 'Invalid board kind or status' }))
             return
           }
+          const riskLevel =
+            body.riskLevel && VALID_RISK_LEVELS.has(body.riskLevel) ? body.riskLevel : undefined
           const entry = handlers.postBoard({
             from: String(body.from || 'antigravity').slice(0, 48),
             to: String(body.to || 'bridge').slice(0, 48),
             kind,
+            title: typeof body.title === 'string' ? body.title.slice(0, 48) : undefined,
             text: String(body.text || '').slice(0, 600),
             status,
+            riskLevel,
+            resolution: typeof body.resolution === 'string' ? body.resolution.slice(0, 240) : undefined,
+            artifacts: Array.isArray(body.artifacts)
+              ? body.artifacts.filter((a): a is string => typeof a === 'string').slice(0, 6)
+              : undefined,
             link: typeof body.link === 'string' && /^https?:\/\//i.test(body.link) ? body.link : undefined
           })
           res.end(JSON.stringify({ ok: true, entry }))
+          return
+        }
+        if (req.method === 'POST' && url.pathname === '/board/clear-done') {
+          const removed = handlers.clearDoneBoard?.() ?? 0
+          res.end(JSON.stringify({ ok: true, removed }))
+          return
+        }
+        const statusMatch = url.pathname.match(/^\/board\/([a-zA-Z0-9_-]{4,24})\/status$/)
+        if (req.method === 'POST' && statusMatch) {
+          const id = statusMatch[1]
+          const body = await readJson<{
+            status?: BoardStatus
+            resolution?: string
+            artifacts?: string[]
+            riskLevel?: BoardRiskLevel
+          }>()
+          if (body.status && !VALID_BOARD_STATUS.has(body.status)) {
+            res.statusCode = 400
+            res.end(JSON.stringify({ ok: false, error: 'Invalid board status' }))
+            return
+          }
+          if (body.riskLevel && !VALID_RISK_LEVELS.has(body.riskLevel)) {
+            res.statusCode = 400
+            res.end(JSON.stringify({ ok: false, error: 'Invalid riskLevel' }))
+            return
+          }
+          const updated = handlers.updateBoard?.(id, {
+            status: body.status,
+            resolution: typeof body.resolution === 'string' ? body.resolution : undefined,
+            artifacts: Array.isArray(body.artifacts)
+              ? body.artifacts.filter((a): a is string => typeof a === 'string').slice(0, 6)
+              : undefined,
+            riskLevel: body.riskLevel
+          })
+          if (!updated) {
+            res.statusCode = 404
+            res.end(JSON.stringify({ ok: false, error: 'Board entry not found' }))
+            return
+          }
+          res.end(JSON.stringify({ ok: true, entry: updated }))
+          return
+        }
+        const delMatch = url.pathname.match(/^\/board\/([a-zA-Z0-9_-]{4,24})$/)
+        if (req.method === 'DELETE' && delMatch) {
+          const ok = handlers.deleteBoard?.(delMatch[1]) ?? false
+          res.statusCode = ok ? 200 : 404
+          res.end(JSON.stringify({ ok }))
           return
         }
         if (req.method === 'POST' && url.pathname === '/dispatch') {

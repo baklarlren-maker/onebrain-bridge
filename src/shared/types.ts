@@ -159,8 +159,21 @@ export interface RepoStatus {
   ahead: number
   behind: number
   changes: number
+  changedFiles?: string[]
+  lastFetchedAt?: string
+  needsFetch?: boolean
   lastCommit?: { hash: string; subject: string; date: string }
   error?: string
+}
+
+export type GitRepoActionKind = 'fetch' | 'pull' | 'commit' | 'push' | 'open-desktop'
+
+export interface GitRepoActionResult {
+  ok: boolean
+  action: GitRepoActionKind
+  repoPath: string
+  detail: string
+  blockedFiles?: string[]
 }
 
 export interface ProjectCardData {
@@ -219,6 +232,8 @@ export const BOARD_NEXT_STATUS: Record<BoardStatus, BoardStatus> = {
   done: 'done'
 }
 
+export type BoardRiskLevel = 'L1' | 'L2' | 'L3'
+
 export interface BoardEntry {
   id: string
   ts: string
@@ -226,8 +241,11 @@ export interface BoardEntry {
   to: string
   ensembleId?: string
   kind: 'dispatch' | 'continue' | 'intel' | 'minutes' | 'review' | 'system'
+  title?: string
   text: string
   status: BoardStatus
+  riskLevel?: BoardRiskLevel
+  resolution?: string
   artifacts?: string[]
   link?: string
 }
@@ -267,9 +285,17 @@ export interface RadarSettings {
   }
 }
 
+export interface ObsidianNoteBrief {
+  name: string
+  relPath: string
+  fullPath: string
+  mtimeMs: number
+}
+
 export interface ObsidianVaultInfo {
   name: string
   path: string
+  recentNotes?: ObsidianNoteBrief[]
 }
 
 export interface FxEvent {
@@ -297,6 +323,10 @@ export interface ShellState {
   magnet: MagnetPreview
   magnetTarget: SlotId | null
   hasMaximizedApp: boolean
+  observatoryMode: boolean
+  hasActivatedDock: boolean
+  slotSnapshots: Partial<Record<NativeSlotId, string>>
+  slotRepoBindings: Partial<Record<NativeSlotId, string[]>>
   layout: LayoutResult
   boot: BootItem[]
   booted: boolean

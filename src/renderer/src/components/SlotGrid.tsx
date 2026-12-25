@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useMemo, useState } from 'react'
 import { DECK_SLOTS } from '@shared/layout'
 import {
   AI_STAGE_SLOTS,
@@ -10,6 +10,7 @@ import {
   type IntelItem,
   type NativeSlotId,
   type Rect,
+  type RepoStatus,
   type SlotId,
   type UtilSlotId
 } from '@shared/types'
@@ -17,6 +18,7 @@ import { useBridgeStore } from '../store/useBridgeStore'
 import { TiltCard } from './TiltCard'
 
 const NATIVE_SET = new Set<string>(NATIVE_SLOTS)
+const GIT_TICKER_SLOTS = new Set<SlotId>(['command', 'doubao', 'gemini', 'obsidian', 'githubDesktop'])
 
 const SOURCE_LABELS: Record<IntelItem['source'], string> = {
   trending: 'GH Trending',
@@ -41,14 +43,58 @@ const FOCUS_TOOL_LABELS: Record<FocusToolSlotId, string> = {
   feishuMinutes: '会议转写'
 }
 
+function formatRepoAlert(r: RepoStatus): { text: string; tone: 'danger' | 'warn' | 'info' | 'ok' } {
+  const parts: string[] = []
+  if (r.behind > 0) parts.push(`↓${r.behind}待PULL`)
+  if (r.changes > 0) parts.push(`✎${r.changes}待COMMIT`)
+  if (r.ahead > 0) parts.push(`↑${r.ahead}待PUSH`)
+  if (parts.length === 0 && r.needsFetch) parts.push('↻待FETCH')
+  if (parts.length === 0) return { text: `${r.name} ✓已同步`, tone: 'ok' }
+  const tone = r.behind > 0 ? 'danger' : r.changes > 0 ? 'warn' : 'info'
+  return { text: `${r.name} ${parts.join(' ')}`, tone }
+}
+
+/** 按槽位绑定 + 窗口标题 + Obsidian Vault 路径自动排序该智能体最相关的仓库队列（零硬编码私有项目名） */
+function pickSlotRepos(
+  slotId: NativeSlotId,
+  repos: RepoStatus[],
+  bindings: Partial<Record<NativeSlotId, string[]>>,
+  windowTitle?: string,
+  vaultPaths: string[] = []
+): RepoStatus[] {
+  if (repos.length === 0) return []
+  const bound = new Set((bindings[slotId] ?? []).map((p) => p.toLowerCase()))
+  const vaultSet = new Set(vaultPaths.map((p) => p.toLowerCase()))
+  const titleLow = (windowTitle ?? '').toLowerCase()
+
+  const scored = repos.map((r) => {
+    let score = 0
+    if (bound.has(r.path.toLowerCase())) score += 100
+    const shortName = r.name.split(/[·(（]/)[0].trim().toLowerCase()
+    if (titleLow && shortName.length >= 2 && titleLow.includes(shortName)) score += 80
+    if (slotId === 'obsidian' && vaultSet.has(r.path.toLowerCase())) score += 60
+    if (r.behind > 0) score += 40
+    if (r.changes > 0) score += 30
+    if (r.ahead > 0) score += 25
+    if (r.needsFetch) score += 5
+    return { repo: r, score }
+  })
+  scored.sort((a, b) => b.score - a.score)
+  const urgent = scored.filter((x) => x.repo.changes > 0 || x.repo.ahead > 0 || x.repo.behind > 0 || x.repo.needsFetch)
+  return (urgent.length > 0 ? urgent : scored.slice(0, 1)).map((x) => x.repo)
+}
+
 export const SlotGrid: React.FC = React.memo(() => {
   const layout = useBridgeStore((s) => s.state?.layout)
   const dockMap = useBridgeStore((s) => s.state?.dock)
+  const repos = useBridgeStore((s) => s.state?.repos ?? [])
   const projects = useBridgeStore((s) => s.state?.projects ?? [])
   const mode = useBridgeStore((s) => s.state?.mode ?? 'deck')
   const deck = useBridgeStore((s) => s.state?.deck ?? 1)
   const preset = useBridgeStore((s) => s.state?.preset ?? 'default')
   const focus = useBridgeStore((s) => s.state?.focus ?? null)
+  const popoutSlot = useBridgeStore((s) => s.state?.popoutSlot ?? null)
+  const observatoryMode = useBridgeStore((s) => s.state?.observatoryMode ?? false)
   const stageViewMode = useBridgeStore((s) => s.state?.stageViewMode ?? 'focus')
   const activeFocusTool = useBridgeStore((s) => s.state?.activeFocusTool ?? 'doubao')
   const utilViewMode = useBridgeStore((s) => s.state?.utilViewMode ?? 'tabs')
@@ -57,14 +103,27 @@ export const SlotGrid: React.FC = React.memo(() => {
   const fxTier = useBridgeStore((s) => s.state?.effectiveFxTier ?? 'mid')
   const webUrls = useBridgeStore((s) => s.state?.webUrls)
   const obsidianVaults = useBridgeStore((s) => s.state?.obsidianVaults ?? [])
+  const slotSnapshots = useBridgeStore((s) => s.state?.slotSnapshots ?? {})
+  const slotRepoBindings = useBridgeStore((s) => s.state?.slotRepoBindings ?? {})
   const intel = useBridgeStore((s) => s.state?.intel)
   const flashToast = useBridgeStore((s) => s.flashToast)
   const setNoiseOpen = useBridgeStore((s) => s.setNoiseOpen)
+  const setGitModalRepoPath = useBridgeStore((s) => s.setGitModalRepoPath)
 
   const [showFoldedIntel, setShowFoldedIntel] = useState(false)
   const [xInput, setXInput] = useState('')
 
-  if (!layout || !dockMap || !webUrls || !intel) return null
+  const activeObsVault = useMemo(() => {
+    const title = (dockMap?.obsidian?.title ?? '').toLowerCase()
+    return (
+      obsidianVaults.find((v) => title && title.includes(v.name.toLowerCase())) ??
+      obsidianVaults[0] ??
+      null
+    )
+  }, [obsidianVaults, dockMap?.obsidian?.title])
+
+  // 深空待命/观景态下隐去槽位遮罩框，让整块银河系⇄地月交互画布 100% 通透呈现
+  if (observatoryMode || !layout || !dockMap || !webUrls || !intel) return null
 
   const slotEntries = Object.entries(layout.slots) as [SlotId, Rect][]
   const enableTilt = fxTier === 'high'
@@ -150,6 +209,31 @@ export const SlotGrid: React.FC = React.memo(() => {
 
   return (
     <>
+      {/* 附件 6 根治：实窗弹起时顶部专属 32px 醒目「↩ 缩回星桥」横幅带（严格位于弹起窗上方，永不被遮挡） */}
+      {popoutSlot && (
+        <div className="popout-return-banner">
+          <span>
+            🎯 <b>{SLOT_LABELS[popoutSlot]}</b> 正在 1:1 实窗交互中（可自由操作，或切入宽窗模式免弹起）
+          </span>
+          <div style={{ display: 'flex', gap: 6 }}>
+            {FOCUS_TOOL_SLOTS.includes(popoutSlot as FocusToolSlotId) && (
+              <button
+                className="mini-btn"
+                onClick={() => void window.starbridge.setFocusTool(popoutSlot as FocusToolSlotId)}
+              >
+                ⤢ 切宽窗全貌
+              </button>
+            )}
+            <button
+              className="hud-btn primary"
+              onClick={() => void window.starbridge.popoutPortal(null)}
+            >
+              ↩ 缩回星桥 (Esc / Ctrl+Alt+End)
+            </button>
+          </div>
+        </div>
+      )}
+
       {slotEntries.map(([slotId, rect]) => {
         const isNative = NATIVE_SET.has(slotId)
         const dock = isNative ? dockMap[slotId as NativeSlotId] : undefined
@@ -175,6 +259,18 @@ export const SlotGrid: React.FC = React.memo(() => {
           deck === 2 &&
           slotId !== 'command' &&
           DECK_SLOTS[2].includes(slotId)
+
+        const showGitTicker = GIT_TICKER_SLOTS.has(slotId) && rect.w >= 360 && repos.length > 0
+        const slotRepos = showGitTicker
+          ? pickSlotRepos(
+              slotId as NativeSlotId,
+              repos,
+              slotRepoBindings,
+              dock?.title,
+              obsidianVaults.map((v) => v.path)
+            )
+          : []
+        const snapshotUrl = isNative ? slotSnapshots[slotId as NativeSlotId] : undefined
 
         const ledClass = !isNative
           ? hasValidWeb || slotId === 'trending' || slotId === 'radar'
@@ -217,7 +313,7 @@ export const SlotGrid: React.FC = React.memo(() => {
               }}
               title={
                 isPortal
-                  ? 'DWM 硬件实时视口：单击画面或点「交互」弹出隔离真窗口，Ctrl+Alt+End 或拖回缩回'
+                  ? '全貌实时视口：单击画面或点「交互」弹出隔离 1:1 实窗，或点「宽窗」直接满血阅读'
                   : '双击放大聚焦 / Ctrl+Alt+End 随时缩回星桥'
               }
             >
@@ -269,14 +365,44 @@ export const SlotGrid: React.FC = React.memo(() => {
                         : SLOT_LABELS[slotId]}
                     </span>
                     {isPortal && (
-                      <span className="portal-live-tag">{rect.w < 290 ? 'LIVE' : 'LIVE 缩放'}</span>
+                      <span className="portal-live-tag">
+                        {slotId === 'obsidian' ? '全貌' : rect.w < 290 ? 'LIVE' : 'LIVE 缩放'}
+                      </span>
                     )}
-                    {!isPortal && !(isDeck1Util && utilViewMode === 'split') && dock?.title && (
+                    {!isPortal && !showGitTicker && !(isDeck1Util && utilViewMode === 'split') && dock?.title && (
                       <span className="slot-sub">· {dock.title}</span>
                     )}
                   </>
                 )}
               </div>
+
+              {/* 附件 3 / 4 / 5 升级：各智能体框顶栏内嵌专属 Git 同步滚动提醒（点击弹窗确认 Fetch/Pull/Commit/Push & GitHub Desktop） */}
+              {showGitTicker && slotRepos.length > 0 && (
+                <div
+                  className="slot-git-ticker"
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  title="悬停暂停；点击任一仓库弹出 Git 确认面板（联通 GitHub Desktop / Fetch / Pull / Commit / Push）"
+                >
+                  <div className={`slot-git-track ${slotRepos.length <= 1 ? 'single' : ''}`}>
+                    {(slotRepos.length > 1 ? [...slotRepos, ...slotRepos] : slotRepos).map((repo, idx) => {
+                      const info = formatRepoAlert(repo)
+                      return (
+                        <button
+                          key={`${repo.path}-${idx}`}
+                          className={`slot-git-pill tone-${info.tone}`}
+                          tabIndex={-1}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setGitModalRepoPath(repo.path)
+                          }}
+                        >
+                          <span>🔀 {info.text}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
 
               <div className="slot-actions">
                 {isDeck1FocusMain && (
@@ -329,7 +455,7 @@ export const SlotGrid: React.FC = React.memo(() => {
                     className={`mini-btn ${utilViewMode === 'split' ? 'accent' : ''}`}
                     title={
                       utilViewMode === 'tabs'
-                        ? '同屏三并排显示 Obsidian + GitHub Desktop + 会议转写（自适应零溢出）'
+                        ? '同屏三并排显示 Obsidian + GitHub Desktop + 会议转写'
                         : '切回单窗共用切换模式'
                     }
                     onClick={() =>
@@ -403,7 +529,7 @@ export const SlotGrid: React.FC = React.memo(() => {
                 {isNative && isPortal && (
                   <button
                     className="mini-btn accent"
-                    title="弹出 1:1 真实原生窗口隔离交互（按 Esc / Ctrl+Alt+End 或拖移窗口松手即缩回视口）"
+                    title="弹出 1:1 真实原生窗口隔离交互（顶部固定「↩ 缩回星桥」横幅，永不被遮挡）"
                     onClick={() => void window.starbridge.popoutPortal(slotId as NativeSlotId)}
                   >
                     交互
@@ -495,15 +621,98 @@ export const SlotGrid: React.FC = React.memo(() => {
                 <div style={{ fontSize: 10 }}>{webUrl}</div>
               </div>
             ) : isPortal ? (
-              /* DWM 硬件 60fps 实时等比缩放视口：上方纯净呈像，底部 22px 航天提示条，单击任意处弹起 1:1 实窗交互 */
+              /* 附件 6 & 7 根治：高清快照保底(永不空白) + DWM 实时叠加 + Obsidian 最近笔记/GitHub 实时状态活卡 */
               <div
                 className="slot-body portal-stage"
                 onClick={() => void window.starbridge.popoutPortal(slotId as NativeSlotId)}
-                title="点击此处弹出 1:1 隔离原生实窗交互，按 Esc / Ctrl+Alt+End 或拖回即可缩回视口"
+                title="单击展开 1:1 隔离实窗交互；或点底部「宽窗全貌」切换满血阅读"
               >
+                {snapshotUrl && (
+                  <img
+                    src={snapshotUrl}
+                    alt={`${SLOT_LABELS[slotId]} 预览快照`}
+                    className="portal-snapshot-img"
+                  />
+                )}
+
+                {slotId === 'obsidian' && activeObsVault && (
+                  <div
+                    className="portal-rich-overlay"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <div className="portal-rich-head">
+                      <span>📚 {activeObsVault.name} · 最近关键笔记</span>
+                      <button
+                        className="mini-btn accent"
+                        onClick={() => void window.starbridge.setFocusTool('obsidian')}
+                      >
+                        ⤢ 宽窗全貌
+                      </button>
+                    </div>
+                    <div className="portal-notes-list">
+                      {(activeObsVault.recentNotes ?? []).slice(0, 5).map((note) => (
+                        <button
+                          key={note.fullPath}
+                          className="portal-note-row"
+                          title={note.relPath}
+                          onClick={() => {
+                            void window.starbridge.openPathExternal(note.fullPath)
+                          }}
+                        >
+                          <span>📄 {note.name}</span>
+                        </button>
+                      ))}
+                      {(!activeObsVault.recentNotes || activeObsVault.recentNotes.length === 0) && (
+                        <div className="portal-note-empty">点击「宽窗全貌」或「交互」查看完整笔记与关系图谱</div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {slotId === 'githubDesktop' && !snapshotUrl && repos.length > 0 && (
+                  <div className="portal-rich-overlay" onClick={(e) => e.stopPropagation()}>
+                    <div className="portal-rich-head">
+                      <span>🔀 仓库变更实况（零空白保底）</span>
+                      <button
+                        className="mini-btn accent"
+                        onClick={() => void window.starbridge.setFocusTool('githubDesktop')}
+                      >
+                        ⤢ 1003px 宽窗看 Diff
+                      </button>
+                    </div>
+                    <div className="portal-notes-list">
+                      {repos.slice(0, 4).map((r) => {
+                        const info = formatRepoAlert(r)
+                        return (
+                          <button
+                            key={r.path}
+                            className="portal-note-row"
+                            onClick={() => setGitModalRepoPath(r.path)}
+                          >
+                            <span>{info.text}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 <div className="portal-footer-strip">
-                  <span>🎯 点击画面展开实窗交互</span>
-                  {dock?.minSize && <span className="mono">≥{dock.minSize.w}×{dock.minSize.h}</span>}
+                  <span>🎯 点击展开 1:1 实窗</span>
+                  <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                    {FOCUS_TOOL_SLOTS.includes(slotId as FocusToolSlotId) && (
+                      <button
+                        className="mini-btn accent"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          void window.starbridge.setFocusTool(slotId as FocusToolSlotId)
+                        }}
+                      >
+                        宽窗满血
+                      </button>
+                    )}
+                    {dock?.minSize && <span className="mono">≥{dock.minSize.w}×{dock.minSize.h}</span>}
+                  </div>
                 </div>
               </div>
             ) : (
@@ -526,7 +735,7 @@ export const SlotGrid: React.FC = React.memo(() => {
                       className="hud-btn primary"
                       onClick={() => void window.starbridge.popoutPortal(null)}
                     >
-                      🧲 缩回自适应视口 (Ctrl+Alt+End)
+                      ↩ 缩回自适应视口 (Ctrl+Alt+End)
                     </button>
                   </>
                 ) : dock?.status === 'free' || dock?.status === 'maximized' ? (
@@ -572,7 +781,7 @@ export const SlotGrid: React.FC = React.memo(() => {
         )
       })}
 
-      {/* 方案 α：底部 44px 极简「星桥工具快切带」（1 点 0ms 顶替 1004×778 满血大窗，告别邮票窗） */}
+      {/* 方案 α：底部 44px 极简「星桥工具快切带」（1 点 0ms 顶替满血大窗，告别邮票窗） */}
       {layout.regions.focusDockStrip && (
         <nav
           className="focus-dock-strip"

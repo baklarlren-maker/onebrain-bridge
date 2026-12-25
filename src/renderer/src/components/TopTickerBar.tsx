@@ -29,6 +29,8 @@ export const TopTickerBar: React.FC<Props> = React.memo(({ rect }) => {
   const intel = useBridgeStore((s) => s.state?.intel)
   const sound = useBridgeStore((s) => s.state?.sound ?? true)
   const sidebarCollapsed = useBridgeStore((s) => s.state?.sidebarCollapsed ?? false)
+  const observatoryMode = useBridgeStore((s) => s.state?.observatoryMode ?? false)
+  const hasActivatedDock = useBridgeStore((s) => s.state?.hasActivatedDock ?? false)
   const hasRail = useBridgeStore((s) => Boolean(s.state?.layout.regions.sidebarRail))
   const setSettingsOpen = useBridgeStore((s) => s.setSettingsOpen)
   const setDemoOpen = useBridgeStore((s) => s.setDemoOpen)
@@ -51,7 +53,7 @@ export const TopTickerBar: React.FC<Props> = React.memo(({ rect }) => {
       <div className="brand-chip">
         <span className="brand-mark">✦</span>
         <span>星桥 ONE-BRAIN BRIDGE</span>
-        <span className="mode-pill">{MODE_LABELS[mode]}</span>
+        <span className="mode-pill">{observatoryMode ? '深空观景' : MODE_LABELS[mode]}</span>
       </div>
 
       {mode === 'deck' && (
@@ -109,31 +111,40 @@ export const TopTickerBar: React.FC<Props> = React.memo(({ rect }) => {
         </button>
         <button
           className="hud-btn primary assemble-btn"
-          title="一键召唤所有已打开工具并整齐吸附回完整星桥模式 (Ctrl+Alt+Home)"
-          onClick={async () => {
-            playSfx('click', sound)
-            const res = await window.starbridge.assembleBridge({ launchMissing: false })
-            flashToast(
-              `🧲 已召回并归位 ${res.summonedCount} 个在线工具${res.missingCount > 0 ? `（另有 ${res.missingCount} 个未启动，可点 ⚡ 补齐）` : ''}`
-            )
-          }}
-        >
-          🧲 归位星桥
-        </button>
-        <button
-          className="hud-btn"
-          title="补齐尚未启动的核心工具并全部一键吸附归位"
+          title="左键：自动启动全部缺失核心工具并一键吸附归位 (Ctrl+Alt+Home)｜右键：仅吸附当前已打开的工具"
           onClick={async () => {
             playSfx('click', sound)
             const res = await window.starbridge.assembleBridge({ launchMissing: true })
             flashToast(
               res.missingCount > 0
-                ? `⚡ 已归位 ${res.summonedCount} 个在线工具，并正在拉起 ${res.missingCount} 个未开工具...`
-                : `✓ 全部 ${res.summonedCount} 个工具均已在星桥就位`
+                ? `🧲 已吸附 ${res.summonedCount} 个在线工具，并自动拉起 ${res.missingCount} 个核心工具渐进入位...`
+                : `🧲 全部 ${res.summonedCount} 个工具已精准归位`
             )
           }}
+          onContextMenu={async (e) => {
+            e.preventDefault()
+            playSfx('click', sound)
+            const res = await window.starbridge.assembleBridge({ launchMissing: false })
+            flashToast(`🧲 右键模式：已仅召回并归位本机已开的 ${res.summonedCount} 个工具`)
+          }}
         >
-          ⚡
+          🧲 归位星桥
+        </button>
+        <button
+          className={`hud-btn ${observatoryMode ? 'active' : ''}`}
+          title={
+            observatoryMode
+              ? hasActivatedDock
+                ? '退出深空观景，0ms 恢复原工作区 (Esc / Ctrl+Alt+Shift+G)'
+                : '当前处于开机深空待命态，点击即启动并归位全部工具'
+              : '进入全屏「🌌 银河系 ⇄ 地月」深空观景态（零最小化暂退原生窗，Esc 0ms 瞬回 · Ctrl+Alt+Shift+G）'
+          }
+          onClick={() => {
+            playSfx('click', sound)
+            void window.starbridge.setObservatoryMode(!observatoryMode)
+          }}
+        >
+          {observatoryMode && hasActivatedDock ? '🌌 返回' : '🌌 星海'}
         </button>
         <button
           className="hud-btn"

@@ -12,6 +12,16 @@
   z-index: 0;
 }
 
+.starfield-canvas.interactive {
+  z-index: 6;
+  pointer-events: auto;
+  cursor: grab;
+}
+
+.starfield-canvas.interactive:active {
+  cursor: grabbing;
+}
+
 .cursor-trail-canvas {
   z-index: 95;
 }
@@ -82,6 +92,8 @@
 
 /* Low 档动效彻底关闭所有无限 CSS 动画 */
 [data-fx="low"] .ticker-marquee-track,
+[data-fx="low"] .status-task-track,
+[data-fx="low"] .slot-git-track,
 [data-fx="low"] .spin-slow,
 [data-fx="low"] .magnet-ring {
   animation: none !important;

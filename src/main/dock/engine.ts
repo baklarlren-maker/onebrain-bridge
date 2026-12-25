@@ -59,6 +59,15 @@ const IGNORED_CLASSES = new Set([
   'tooltips_class32'
 ])
 
+/**
+ * 人机工学可读舒适最小宽高（DIP）：
+ * Obsidian 的 OS 硬底线仅 212×157，但在三并排 330px 窄格中原生渲染会只剩左侧文件树看不到正文与图谱；
+ * 提升舒适底线至 540×240，使其在宽窗/单窗下 1:1 满血，在三并排小格下自动呈现宽幅全貌缩略视口 + 最近笔记摘要。
+ */
+const COMFORT_MIN_DIP: Partial<Record<NativeSlotId, { w: number; h: number }>> = {
+  obsidian: { w: 540, h: 240 }
+}
+
 export function isCandidateMainWindow(win: NativeWindowInfo): boolean {
   if (!win.processName) return false
   if (IGNORED_CLASSES.has(win.className)) return false
@@ -310,12 +319,19 @@ export class DockEngine {
         continue
       }
 
-      // 实时测量或查表获取该原生应用的 OS 最小宽高底线（DIP）
+      // 实时测量或查表获取该原生应用的 OS 最小宽高底线，并与人机工学可读底线取大值
       if (!managed.minSizeDip) {
         managed.minSizeDip =
           getWindowMinTrackSizeDip(managed.hwnd, target.scale) ?? NATIVE_MIN_DIP[slot]
       }
-      const minDip = managed.minSizeDip
+      const osMin = managed.minSizeDip
+      const comfort = COMFORT_MIN_DIP[slot]
+      const minDip = osMin
+        ? {
+            w: Math.max(osMin.w, comfort?.w ?? 0),
+            h: Math.max(osMin.h, comfort?.h ?? 0)
+          }
+        : comfort
       const availDipW = target.slotRectDip.w - 2
       const availDipH = Math.max(40, target.slotRectDip.h - SLOT_HEADER_H - 1)
       const needsPortal =
@@ -324,11 +340,19 @@ export class DockEngine {
         Boolean(minDip && (availDipW < minDip.w - 8 || availDipH < minDip.h - 8))
 
       if (slot === popoutSlot && minDip) {
-        // Focus Accordion Isolation：临时按 ≥ 最小宽高在外壳居中弹起 1:1 完整原生交互窗
-        const popW = Math.min(target.shellRectDip.w - 36, Math.max(availDipW, minDip.w + 28))
-        const popH = Math.min(target.shellRectDip.h - 96, Math.max(availDipH, minDip.h + 28))
+        // Focus Accordion Isolation：严格留出顶部 34px 顶栏 + 36px 专属「↩ 缩回星桥」横幅带 & 底部 52px 安全区，
+        // 彻底杜绝弹起窗口遮挡缩回键或冲出屏幕底边/右边！
+        const topReserve = 74
+        const botReserve = 52
+        const maxPopW = Math.max(520, target.shellRectDip.w - 40)
+        const maxPopH = Math.max(360, target.shellRectDip.h - topReserve - botReserve)
+        const desiredW = Math.max(availDipW, (osMin?.w ?? minDip.w) + 28, slot === 'obsidian' ? 920 : 0)
+        const desiredH = Math.max(availDipH, (osMin?.h ?? minDip.h) + 24, slot === 'obsidian' ? 620 : 0)
+        const popW = Math.min(maxPopW, desiredW)
+        const popH = Math.min(maxPopH, desiredH)
         const popX = target.shellRectDip.x + Math.round((target.shellRectDip.w - popW) / 2)
-        const popY = target.shellRectDip.y + Math.max(40, Math.round((target.shellRectDip.h - popH) / 2))
+        const popY =
+          target.shellRectDip.y + topReserve + Math.max(0, Math.round((maxPopH - popH) / 2))
         const popPhys: PhysicalRect = {
           x: Math.round(popX * target.scale),
           y: Math.round(popY * target.scale),
@@ -346,16 +370,18 @@ export class DockEngine {
           status: 'popout',
           title: managed.title,
           minSize: minDip,
-          detail: '实窗聚焦交互中（按 Ctrl+Alt+End / Esc / 拖回底部格位即可缩回视口）'
+          detail: '实窗聚焦交互中（点上方「↩ 缩回星桥」横幅 / Ctrl+Alt+End / Esc / 拖移即可缩回）'
         }
         continue
       }
 
       if (needsPortal && minDip) {
-        // 约束感知自适应：原生最小尺寸超出当前格位 -> 将实窗藏于外壳正后方保活 60fps，并用 DWM 硬件等比缩放视口零溢出呈现。
-        // 关键防白屏优化：若源窗当前宽高已在合法范围且不超出外壳，保留原宽高绝不触发 resize，避免 Chromium 后台重建 GPU 表面变白！
+        // 约束感知自适应：原生或可读尺寸超出当前窄格 -> 将实窗以宽幅全貌尺寸藏于外壳正后方保活，
+        // 并由 DWM 实时缩略图 + 缩回前抓拍的高清快照双保险呈现，绝不压成残废窗、绝不变空白框！
         const maxHostW = Math.round((target.shellRectDip.w - 16) * target.scale)
         const maxHostH = Math.round((target.shellRectDip.h - 24) * target.scale)
+        const idealW = slot === 'obsidian' ? 960 : Math.max(minDip.w + 16, 680)
+        const idealH = slot === 'obsidian' ? 660 : Math.max(minDip.h + 16, 480)
         const minHostW = Math.round(minDip.w * target.scale)
         const minHostH = Math.round(minDip.h * target.scale)
         const curWin = getWindowRect(managed.hwnd)
@@ -367,10 +393,10 @@ export class DockEngine {
           curWin.h <= maxHostH
         const hostW = curSizeReusable
           ? curWin.w
-          : Math.round(Math.min(target.shellRectDip.w - 16, Math.max(minDip.w + 16, 680)) * target.scale)
+          : Math.round(Math.min(target.shellRectDip.w - 16, idealW) * target.scale)
         const hostH = curSizeReusable
           ? curWin.h
-          : Math.round(Math.min(target.shellRectDip.h - 24, Math.max(minDip.h + 16, 480)) * target.scale)
+          : Math.round(Math.min(target.shellRectDip.h - 24, idealH) * target.scale)
         const tuckPhys: PhysicalRect = {
           x: Math.round((target.shellRectDip.x + 8) * target.scale),
           y: Math.round((target.shellRectDip.y + 12) * target.scale),
@@ -402,17 +428,20 @@ export class DockEngine {
 
         const insetTop = Math.min(SLOT_HEADER_H, Math.max(0, target.slotRectDip.h - 40))
         const footerH = 22
-        portalRequests.push({
-          slot,
-          destHwnd: target.shellHwnd,
-          srcHwnd: managed.hwnd,
-          destClientPhys: {
-            x: Math.round((target.slotRectDip.x + 2) * target.scale),
-            y: Math.round((target.slotRectDip.y + insetTop + 2) * target.scale),
-            w: Math.max(40, Math.round((target.slotRectDip.w - 4) * target.scale)),
-            h: Math.max(40, Math.round((target.slotRectDip.h - insetTop - footerH - 3) * target.scale))
-          }
-        })
+        // Obsidian 在窄格下由前端渲染「宽幅全貌快照 + 最近 5 篇关键笔记直达卡」，不叠加 DWM 矩形以免白帧盖住笔记列表
+        if (slot !== 'obsidian') {
+          portalRequests.push({
+            slot,
+            destHwnd: target.shellHwnd,
+            srcHwnd: managed.hwnd,
+            destClientPhys: {
+              x: Math.round((target.slotRectDip.x + 2) * target.scale),
+              y: Math.round((target.slotRectDip.y + insetTop + 2) * target.scale),
+              w: Math.max(40, Math.round((target.slotRectDip.w - 4) * target.scale)),
+              h: Math.max(40, Math.round((target.slotRectDip.h - insetTop - footerH - 3) * target.scale))
+            }
+          })
+        }
         statuses[slot] = {
           status: 'portal',
           title: managed.title,
@@ -484,6 +513,41 @@ export class DockEngine {
       }
     }
     return fallback
+  }
+
+  /** 只读被动扫描：用于开机待命态/星海观景态，绝不挪动或改变任何外部软件位置 */
+  getPassiveStatuses(apps: Record<string, AppEntry>): Partial<Record<NativeSlotId, DockInfo>> {
+    const found = this.scan(apps)
+    const out: Partial<Record<NativeSlotId, DockInfo>> = {}
+    for (const entry of Object.values(apps)) {
+      const m = found[entry.slot]
+      if (m) {
+        out[entry.slot] = {
+          status: 'free',
+          title: m.title,
+          detail: '已在桌面运行（点「归位星桥」即刻吸附入位）'
+        }
+      } else {
+        out[entry.slot] = {
+          status: 'missing',
+          detail: entry.windowIndex ? '未检测到第 2 窗口' : '待启动（点「归位星桥」自动启动并吸附）'
+        }
+      }
+    }
+    return out
+  }
+
+  /** 深空星海观景态：零最小化撤下 DWM 缩略图并把所有已受管原生窗压到星桥外壳正后方 */
+  elevateShellOverAll(shellHwnd: number): void {
+    this.portals.clearAll()
+    this.lastPortalRequests = []
+    const below: number[] = []
+    for (const m of this.managed.values()) {
+      if (isWindowValid(m.hwnd) && !isWindowMinimized(m.hwnd)) {
+        below.push(m.hwnd)
+      }
+    }
+    elevateShellAboveWindows(shellHwnd, below)
   }
 
   /** 隐藏到托盘或最小化时撤下 DWM 缩略图并重置拖拽/磁吸状态，防止后台幽灵吸回 */

@@ -280,3 +280,86 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* 附件 1：底部状态栏右侧交互式任务板滚动确认区 */
+.status-task-zone {
+  flex: 1;
+  min-width: 140px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  margin-left: 4px;
+  border-left: 1px solid var(--border);
+  padding-left: 8px;
+}
+
+.status-toast-pill {
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.status-triage-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.status-task-marquee {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  contain: layout paint;
+  mask-image: linear-gradient(90deg, transparent 0%, #000 3%, #000 95%, transparent 100%);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 3%, #000 95%, transparent 100%);
+}
+
+.status-task-track {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  white-space: nowrap;
+  animation: marquee 28s linear infinite;
+}
+
+.status-task-track.single {
+  animation: none;
+}
+
+.status-task-marquee:hover .status-task-track {
+  animation-play-state: paused;
+}
+
+.status-task-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(12, 26, 52, 0.85);
+  color: var(--text);
+  font-size: 10.5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.14s, background 0.14s;
+}
+
+.status-task-chip:hover {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+}
+
+.status-task-from {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.status-task-title {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

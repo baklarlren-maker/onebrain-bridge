@@ -3,6 +3,8 @@ import type { DeckId, FxEvent } from '@shared/types'
 import { AstronautCursor } from './components/AstronautCursor'
 import { BootOverlay } from './components/BootOverlay'
 import { BridgeDemoPlayer } from './components/BridgeDemoPlayer'
+import { CosmicHudOverlay } from './components/CosmicHudOverlay'
+import { GitActionModal } from './components/GitActionModal'
 import { GitPopover } from './components/GitPopover'
 import { NoiseDrawer } from './components/NoiseDrawer'
 import { RightSidebar } from './components/RightSidebar'
@@ -10,6 +12,7 @@ import { SettingsModal } from './components/SettingsModal'
 import { SlotGrid } from './components/SlotGrid'
 import { StarfieldBg } from './components/StarfieldBg'
 import { StatusBar } from './components/StatusBar'
+import { TaskConfirmPopover } from './components/TaskConfirmPopover'
 import { TopologyGraph } from './components/TopologyGraph'
 import { TopTickerBar } from './components/TopTickerBar'
 import { playSfx } from './sound'
@@ -19,9 +22,12 @@ export default function App(): React.ReactElement {
   // 仅订阅原子/顶级切片，严禁订阅整个 s.state（彻底消除 150ms 轮询引发的整树重渲染）
   const hasState = useBridgeStore((s) => s.state !== null)
   const theme = useBridgeStore((s) => s.state?.theme ?? 'deep-space')
+  const deck = useBridgeStore((s) => s.state?.deck ?? 1)
   const effectiveFxTier = useBridgeStore((s) => s.state?.effectiveFxTier ?? 'mid')
   const effectiveCompanion = useBridgeStore((s) => s.state?.effectiveCompanion ?? 'astronaut')
   const booted = useBridgeStore((s) => s.state?.booted ?? false)
+  const observatoryMode = useBridgeStore((s) => s.state?.observatoryMode ?? false)
+  const hasActivatedDock = useBridgeStore((s) => s.state?.hasActivatedDock ?? false)
   const tickerRect = useBridgeStore((s) => s.state?.layout.regions.ticker)
   const statusRect = useBridgeStore((s) => s.state?.layout.regions.status)
 
@@ -30,6 +36,10 @@ export default function App(): React.ReactElement {
 
   const gitOpen = useBridgeStore((s) => s.gitOpen)
   const setGitOpen = useBridgeStore((s) => s.setGitOpen)
+  const gitModalRepoPath = useBridgeStore((s) => s.gitModalRepoPath)
+  const setGitModalRepoPath = useBridgeStore((s) => s.setGitModalRepoPath)
+  const activeTaskEntryId = useBridgeStore((s) => s.activeTaskEntryId)
+  const setActiveTaskEntryId = useBridgeStore((s) => s.setActiveTaskEntryId)
   const topoExpanded = useBridgeStore((s) => s.topoExpanded)
   const setTopoExpanded = useBridgeStore((s) => s.setTopoExpanded)
   const settingsOpen = useBridgeStore((s) => s.settingsOpen)
@@ -43,6 +53,16 @@ export default function App(): React.ReactElement {
   const closeAllOverlays = useBridgeStore((s) => s.closeAllOverlays)
   const hasSidebarRail = useBridgeStore((s) => Boolean(s.state?.layout.regions.sidebarRail))
   const effectiveSidebarDrawer = sidebarDrawerOpen && hasSidebarRail
+
+  const anyModalOpen =
+    gitOpen ||
+    Boolean(gitModalRepoPath) ||
+    Boolean(activeTaskEntryId) ||
+    topoExpanded ||
+    settingsOpen ||
+    noiseOpen ||
+    effectiveSidebarDrawer ||
+    demoOpen
 
   const prevBootedRef = useRef(false)
 
@@ -86,24 +106,25 @@ export default function App(): React.ReactElement {
   }, [hasSidebarRail, sidebarDrawerOpen, setSidebarDrawerOpen])
 
   useEffect(() => {
-    void window.starbridge.setOverlayPaused(
-      gitOpen || topoExpanded || settingsOpen || noiseOpen || effectiveSidebarDrawer || demoOpen
-    )
-  }, [gitOpen, topoExpanded, settingsOpen, noiseOpen, effectiveSidebarDrawer, demoOpen])
+    void window.starbridge.setOverlayPaused(anyModalOpen)
+  }, [anyModalOpen])
 
-  // HUD 本地快捷键：Esc 逐层退出；仅甲板模式且未在输入框打字时单键 1~4 快速切甲板
+  // HUD 本地快捷键：Esc 逐层退出（含 0ms 退出深空观景返回工作区）；非输入态单键 1~4 快速切甲板
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       const target = e.target as HTMLElement | null
       const inEditable = Boolean(target?.closest('input, textarea, select, [contenteditable="true"]'))
 
       if (e.key === 'Escape') {
-        if (demoOpen) setDemoOpen(false)
+        if (gitModalRepoPath) setGitModalRepoPath(null)
+        else if (activeTaskEntryId) setActiveTaskEntryId(null)
+        else if (demoOpen) setDemoOpen(false)
         else if (settingsOpen) setSettingsOpen(false)
         else if (topoExpanded) setTopoExpanded(false)
         else if (sidebarDrawerOpen) setSidebarDrawerOpen(false)
         else if (noiseOpen) setNoiseOpen(false)
         else if (gitOpen) setGitOpen(false)
+        else if (observatoryMode && hasActivatedDock) void window.starbridge.setObservatoryMode(false)
         else if (useBridgeStore.getState().state?.popoutSlot) void window.starbridge.popoutPortal(null)
         else if (useBridgeStore.getState().state?.focus) void window.starbridge.toggleFocus(null)
         return
@@ -111,12 +132,7 @@ export default function App(): React.ReactElement {
 
       if (
         !inEditable &&
-        !demoOpen &&
-        !settingsOpen &&
-        !topoExpanded &&
-        !sidebarDrawerOpen &&
-        !noiseOpen &&
-        !gitOpen &&
+        !anyModalOpen &&
         !e.ctrlKey &&
         !e.altKey &&
         !e.metaKey &&
@@ -130,12 +146,19 @@ export default function App(): React.ReactElement {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [
+    anyModalOpen,
+    gitModalRepoPath,
+    activeTaskEntryId,
     demoOpen,
     settingsOpen,
     topoExpanded,
     sidebarDrawerOpen,
     noiseOpen,
     gitOpen,
+    observatoryMode,
+    hasActivatedDock,
+    setGitModalRepoPath,
+    setActiveTaskEntryId,
     setDemoOpen,
     setSettingsOpen,
     setTopoExpanded,
@@ -152,7 +175,7 @@ export default function App(): React.ReactElement {
     return (
       <div className="hud-root" style={{ display: 'grid', placeItems: 'center' }}>
         <div style={{ color: 'var(--accent)', fontFamily: 'var(--font-mono)' }}>
-          正在初始化星桥舰桥 v4...
+          正在初始化星桥深空舰桥 v4.4...
         </div>
       </div>
     )
@@ -164,6 +187,10 @@ export default function App(): React.ReactElement {
         theme={theme}
         tier={effectiveFxTier}
         companion={effectiveCompanion}
+        deck={deck}
+        booted={booted}
+        observatoryMode={observatoryMode}
+        modalOpen={anyModalOpen}
         onLowFps={onLowFps}
       />
       <AstronautCursor
@@ -174,11 +201,14 @@ export default function App(): React.ReactElement {
 
       {tickerRect && <TopTickerBar rect={tickerRect} />}
       <SlotGrid />
+      <CosmicHudOverlay />
       <RightSidebar />
       {statusRect && <StatusBar rect={statusRect} />}
 
       {gitOpen && <GitPopover />}
       {noiseOpen && <NoiseDrawer />}
+      <GitActionModal />
+      <TaskConfirmPopover />
 
       {settingsOpen && (
         <SettingsModal onClose={() => setSettingsOpen(false)} onToast={flashToast} />

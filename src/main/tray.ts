@@ -8,6 +8,7 @@ const TRAY_ICON_PNG =
 export interface TrayCallbacks {
   onShowBridge: () => void
   onAssembleBridge: () => void
+  onToggleObservatory: () => void
   onRedockAll: () => void
   onToggleSound: () => void
   onQuit: () => void
@@ -28,7 +29,8 @@ export class BridgeTray {
   updateMenu(callbacks: TrayCallbacks, soundEnabled: boolean): void {
     if (!this.tray) return
     const menu = Menu.buildFromTemplate([
-      { label: '🧲 一键归位星桥完整形态 (Ctrl+Alt+Home)', click: () => callbacks.onAssembleBridge() },
+      { label: '🧲 一键启动并归位全部工具 (Ctrl+Alt+Home)', click: () => callbacks.onAssembleBridge() },
+      { label: '🌌 切换深空星海观景 (Ctrl+Alt+Shift+G)', click: () => callbacks.onToggleObservatory() },
       { label: '✦ 唤回星桥舰桥 (Ctrl+Alt+Space)', click: () => callbacks.onShowBridge() },
       { label: '↻ 强制重新吸附全部窗口 (Ctrl+Alt+Shift+R)', click: () => callbacks.onRedockAll() },
       { type: 'separator' },

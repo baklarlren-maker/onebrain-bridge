@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react'
 import {
+  BOARD_STATUS_LABELS,
   COMPANION_LABELS,
   PRESET_LABELS,
   THEME_LABELS,
@@ -19,6 +20,7 @@ interface Props {
 export const StatusBar: React.FC<Props> = React.memo(({ rect }) => {
   const vpn = useBridgeStore((s) => s.state?.vpn)
   const repos = useBridgeStore((s) => s.state?.repos ?? [])
+  const board = useBridgeStore((s) => s.state?.board ?? [])
   const noiseCount = useBridgeStore((s) => s.state?.noise.length ?? 0)
   const preset = useBridgeStore((s) => s.state?.preset ?? 'default')
   const theme = useBridgeStore((s) => s.state?.theme ?? 'deep-space')
@@ -35,6 +37,8 @@ export const StatusBar: React.FC<Props> = React.memo(({ rect }) => {
   const setGitOpen = useBridgeStore((s) => s.setGitOpen)
   const noiseOpen = useBridgeStore((s) => s.noiseOpen)
   const setNoiseOpen = useBridgeStore((s) => s.setNoiseOpen)
+  const setActiveTaskEntryId = useBridgeStore((s) => s.setActiveTaskEntryId)
+  const flashToast = useBridgeStore((s) => s.flashToast)
 
   const gitSummary = useMemo(
     () =>
@@ -48,6 +52,8 @@ export const StatusBar: React.FC<Props> = React.memo(({ rect }) => {
       ),
     [repos]
   )
+
+  const openTasks = useMemo(() => board.filter((b) => b.status !== 'done').slice(0, 12), [board])
 
   if (!vpn) return null
 
@@ -97,7 +103,7 @@ export const StatusBar: React.FC<Props> = React.memo(({ rect }) => {
           setNoiseOpen(!noiseOpen)
         }}
       >
-        <span>🔇 降噪池</span>
+        <span>🔇 降噪</span>
         <span className="mono">{noiseCount}</span>
       </button>
 
@@ -113,33 +119,35 @@ export const StatusBar: React.FC<Props> = React.memo(({ rect }) => {
         ))}
       </div>
 
-      {/* 三套主题视觉语言切换 */}
-      <div className="preset-group">
-        {(['deep-space', 'holo-blueprint', 'mars-outpost'] as ThemeId[]).map((t) => (
-          <button
-            key={t}
-            className={`hud-btn ${theme === t ? 'active' : ''}`}
-            onClick={() => {
-              playSfx('click', sound)
-              void window.starbridge.setTheme(t)
-            }}
-          >
-            {THEME_LABELS[t]}
-          </button>
-        ))}
-      </div>
-
-      {/* 双风格伴飞指针切换（宇航员太空步 / 战术机器人 / 自动 / 关） */}
+      {/* 附件 2 升级：三套视觉主题整合为 1 个紧凑下拉选框，净省 ~135px 空间让给任务滚动确认条 */}
       <select
         className="hud-select"
-        title={`当前生效光标伴飞：${effectiveCompanion}（深空自动=太空步宇航员，蓝图/火星自动=战术机器人）`}
+        aria-label="切换舰桥主题"
+        title="切换视觉语言主题（深空舰桥 / 全息蓝图 / 火星基地）"
+        value={theme}
+        onChange={(e) => {
+          playSfx('click', sound)
+          void window.starbridge.setTheme(e.target.value as ThemeId)
+        }}
+      >
+        {(['deep-space', 'holo-blueprint', 'mars-outpost'] as ThemeId[]).map((t) => (
+          <option key={t} value={t}>
+            主题:{THEME_LABELS[t]}
+          </option>
+        ))}
+      </select>
+
+      {/* 双风格伴飞指针切换 */}
+      <select
+        className="hud-select"
+        title={`当前生效光标伴飞：${effectiveCompanion}`}
         value={companionStyle}
         onChange={(e) => void window.starbridge.setCompanionStyle(e.target.value as CompanionStyle)}
       >
         {(['auto', 'astronaut', 'mech-bot', 'off'] as CompanionStyle[]).map((c) => (
           <option key={c} value={c}>
             {c === 'auto'
-              ? `伴飞:自动(${effectiveCompanion === 'astronaut' ? '宇航员' : '机器人'})`
+              ? `伴飞:${effectiveCompanion === 'astronaut' ? '宇航员' : '机器人'}`
               : COMPANION_LABELS[c]}
           </option>
         ))}
@@ -152,7 +160,7 @@ export const StatusBar: React.FC<Props> = React.memo(({ rect }) => {
         value={fxTier}
         onChange={(e) => void window.starbridge.setFxTier(e.target.value as 'auto' | FxTier)}
       >
-        <option value="auto">动效:自动({effectiveFxTier})</option>
+        <option value="auto">动效:{effectiveFxTier}</option>
         <option value="high">动效:高</option>
         <option value="mid">动效:中</option>
         <option value="low">动效:低</option>
@@ -166,8 +174,56 @@ export const StatusBar: React.FC<Props> = React.memo(({ rect }) => {
         {sound ? '🔊' : '🔇'}
       </button>
 
-      <div className="tagline" title={toast ?? tagline}>
-        {toast ?? tagline}
+      {/* 附件 1 升级：右侧空白区改为可点击确认的「任务板实时滚动条」+ 一键交主 Agent 接管 */}
+      <div className="status-task-zone">
+        {toast ? (
+          <div className="status-toast-pill" title={toast}>
+            {toast}
+          </div>
+        ) : openTasks.length > 0 ? (
+          <>
+            <button
+              className="mini-btn accent status-triage-btn"
+              title="将当前全部待办与 Git 快照一键交由左侧「反重力·总控」主 Agent 按 L1/L2/L3 护栏自动分诊处理"
+              onClick={async () => {
+                playSfx('click', sound)
+                const res = await window.starbridge.dispatchAutoTriage()
+                flashToast(res.detail ?? '已发给主 Agent 自动接管分诊')
+              }}
+            >
+              🤖 接管({openTasks.length})
+            </button>
+            <div className="status-task-marquee" title="悬停暂停；单击任意待办弹出操作确认卡片">
+              <div
+                className={`status-task-track ${openTasks.length <= 1 ? 'single' : ''}`}
+              >
+                {(openTasks.length > 1 ? [...openTasks, ...openTasks] : openTasks).map((item, idx) => (
+                  <button
+                    key={`${item.id}-${idx}`}
+                    className="status-task-chip"
+                    tabIndex={-1}
+                    onClick={() => {
+                      playSfx('click', sound)
+                      setActiveTaskEntryId(item.id)
+                    }}
+                  >
+                    <span className={`board-status-badge s-${item.status}`}>
+                      {BOARD_STATUS_LABELS[item.status]}
+                    </span>
+                    <span className="status-task-from">{item.from}</span>
+                    <span className="status-task-title">
+                      {item.title ?? item.text.slice(0, 32)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </>
+        ) : (
+          <div className="tagline" title={tagline}>
+            ✓ 全部任务已清零 · {tagline}
+          </div>
+        )}
       </div>
     </footer>
   )

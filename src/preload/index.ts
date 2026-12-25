@@ -1,11 +1,14 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type {
   BoardEntry,
+  BoardStatus,
   CompanionStyle,
   DeckId,
   FocusToolSlotId,
   FxEvent,
   FxTier,
+  GitRepoActionKind,
+  GitRepoActionResult,
   LayoutMode,
   NativeSlotId,
   PresetId,
@@ -31,6 +34,8 @@ export interface BridgeApi {
   setUtilSlot: (slot: UtilSlotId) => Promise<void>
   setUtilViewMode: (mode: UtilLayoutPref) => Promise<void>
   setSidebarCollapsed: (collapsed: boolean) => Promise<void>
+  setObservatoryMode: (open: boolean) => Promise<void>
+  activateSingleTool: (slot: NativeSlotId) => Promise<{ ok: boolean; error?: string }>
   popoutPortal: (slot: NativeSlotId | null) => Promise<void>
   moveReturnPill: (dx: number, dy: number, persist?: boolean) => Promise<void>
   dismissReturnPill: () => Promise<void>
@@ -59,7 +64,11 @@ export interface BridgeApi {
   }) => Promise<{ ok: boolean; detail?: string }>
   postBoardNote: (text: string, to?: string, ensembleId?: string) => Promise<void>
   advanceBoardStatus: (id: string) => Promise<void>
+  updateBoardStatus: (id: string, status: BoardStatus) => Promise<void>
+  deleteBoardEntry: (id: string) => Promise<boolean>
+  clearDoneBoard: () => Promise<number>
   attachBoardArtifact: (id: string, artifactPath: string) => Promise<void>
+  dispatchAutoTriage: () => Promise<{ ok: boolean; detail?: string }>
   triggerEnsemble: (ensembleId: string) => Promise<{ ok: boolean; detail?: string }>
   openObsidianVault: (vaultName: string) => Promise<void>
   openPathExternal: (target: string) => Promise<void>
@@ -69,6 +78,8 @@ export interface BridgeApi {
   moveRepo: (index: number, dir: 'up' | 'down') => Promise<void>
   addRepoDialog: () => Promise<{ added: boolean; name?: string }>
   removeRepo: (repoPath: string) => Promise<void>
+  gitRepoAction: (repoPath: string, action: GitRepoActionKind, message?: string) => Promise<GitRepoActionResult>
+  setSlotRepoBindings: (slot: NativeSlotId, repoPaths: string[]) => Promise<void>
   setOverlayPaused: (paused: boolean) => Promise<void>
   refreshIntel: () => Promise<void>
   refreshProjects: () => Promise<void>
@@ -111,6 +122,8 @@ const api: BridgeApi = {
   setUtilSlot: (slot) => ipcRenderer.invoke('bridge:set-util-slot', slot),
   setUtilViewMode: (mode) => ipcRenderer.invoke('bridge:set-util-view-mode', mode),
   setSidebarCollapsed: (collapsed) => ipcRenderer.invoke('bridge:set-sidebar-collapsed', collapsed),
+  setObservatoryMode: (open) => ipcRenderer.invoke('bridge:set-observatory-mode', open),
+  activateSingleTool: (slot) => ipcRenderer.invoke('bridge:activate-single-tool', slot),
   popoutPortal: (slot) => ipcRenderer.invoke('bridge:popout-portal', slot),
   moveReturnPill: (dx, dy, persist) => ipcRenderer.invoke('bridge:move-return-pill', dx, dy, persist),
   dismissReturnPill: () => ipcRenderer.invoke('bridge:dismiss-return-pill'),
@@ -128,7 +141,11 @@ const api: BridgeApi = {
   dispatchText: (req) => ipcRenderer.invoke('bridge:dispatch-text', req),
   postBoardNote: (text, to, ensembleId) => ipcRenderer.invoke('bridge:post-board-note', text, to, ensembleId),
   advanceBoardStatus: (id) => ipcRenderer.invoke('bridge:advance-board-status', id),
+  updateBoardStatus: (id, status) => ipcRenderer.invoke('bridge:update-board-status', id, status),
+  deleteBoardEntry: (id) => ipcRenderer.invoke('bridge:delete-board-entry', id),
+  clearDoneBoard: () => ipcRenderer.invoke('bridge:clear-done-board'),
   attachBoardArtifact: (id, p) => ipcRenderer.invoke('bridge:attach-board-artifact', id, p),
+  dispatchAutoTriage: () => ipcRenderer.invoke('bridge:dispatch-auto-triage'),
   triggerEnsemble: (id) => ipcRenderer.invoke('bridge:trigger-ensemble', id),
   openObsidianVault: (vaultName) => ipcRenderer.invoke('bridge:open-obsidian', vaultName),
   openPathExternal: (target) => ipcRenderer.invoke('bridge:open-external', target),
@@ -138,6 +155,8 @@ const api: BridgeApi = {
   moveRepo: (idx, dir) => ipcRenderer.invoke('bridge:move-repo', idx, dir),
   addRepoDialog: () => ipcRenderer.invoke('bridge:add-repo-dialog'),
   removeRepo: (p) => ipcRenderer.invoke('bridge:remove-repo', p),
+  gitRepoAction: (repoPath, action, message) => ipcRenderer.invoke('bridge:git-repo-action', repoPath, action, message),
+  setSlotRepoBindings: (slot, repoPaths) => ipcRenderer.invoke('bridge:set-slot-repo-bindings', slot, repoPaths),
   setOverlayPaused: (paused) => ipcRenderer.invoke('bridge:set-overlay-paused', paused),
   refreshIntel: () => ipcRenderer.invoke('bridge:refresh-intel'),
   refreshProjects: () => ipcRenderer.invoke('bridge:refresh-projects'),

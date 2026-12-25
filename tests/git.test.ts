@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { parsePorcelainV2 } from '../src/main/git/status'
+import {
+  detectSensitivePaths,
+  parsePorcelainV2,
+  parsePorcelainV2Files
+} from '../src/main/git/status'
 
-describe('git/status（git status --porcelain=v2 解析）', () => {
+describe('git/status（git status --porcelain=v2 解析与零泄露护栏）', () => {
   it('解析分支名、ahead/behind 与各类未提交变更', () => {
     const sample = [
       '# branch.oid 1234567890abcdef',
@@ -20,6 +24,7 @@ describe('git/status（git status --porcelain=v2 解析）', () => {
       behind: 1,
       changes: 3
     })
+    expect(parsePorcelainV2Files(sample)).toEqual(['src/a.ts', 'src/new.ts', 'untracked.md'])
   })
 
   it('干净仓库返回全 0', () => {
@@ -30,5 +35,22 @@ describe('git/status（git status --porcelain=v2 解析）', () => {
       behind: 0,
       changes: 0
     })
+  })
+
+  it('公开仓敏感文件检测准确拦截 config.local / .env / .starbridge-state / 私钥', () => {
+    const files = [
+      'src/main/index.ts',
+      'config.local.DESKTOP-123.json',
+      '.starbridge-state/board.jsonl',
+      '.env.local',
+      'certs/private.key'
+    ]
+    const blocked = detectSensitivePaths(files)
+    expect(blocked).toEqual([
+      'config.local.DESKTOP-123.json',
+      '.starbridge-state/board.jsonl',
+      '.env.local',
+      'certs/private.key'
+    ])
   })
 })

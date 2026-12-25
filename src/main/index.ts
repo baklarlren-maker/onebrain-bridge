@@ -2,7 +2,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { app, BrowserWindow, dialog, powerMonitor, screen, shell } from 'electron'
+import { app, BrowserWindow, desktopCapturer, dialog, powerMonitor, screen, shell } from 'electron'
 import { MessageBoard } from './board'
 import {
   loadConfig,
@@ -13,14 +13,14 @@ import {
 } from './config'
 import { LocalBridgeServer } from './dispatch/bridge'
 import { safePasteToFocusedWindow } from './dispatch/paste'
-import { buildDisplaySignature, type DisplayDescriptor, type PhysicalRect } from './dock/displays'
+import { buildDisplaySignature, type DisplayDescriptor } from './dock/displays'
 import { DockEngine } from './dock/engine'
-import { focusWindow, getWindowState, hwndFromBuffer, restoreWindowRaw } from './dock/win32'
+import { focusWindow, hwndFromBuffer } from './dock/win32'
 import { loadEnsembles } from './ensembles'
-import { openRepoInGitHubDesktop, scanAllRepos } from './git/status'
+import { executeGitRepoAction, openRepoInGitHubDesktop, scanAllRepos } from './git/status'
 import { fetchAllIntel, readRadarSettings, saveRadarSettings } from './intel/fetcher'
 import { registerBridgeIpc } from './ipc'
-import { ensureAppRunning, launchSingleApp } from './launcher'
+import { launchSingleApp } from './launcher'
 import { discoverObsidianVaults } from './obsidian'
 import { scanAllProjectCards } from './projects'
 import { registerBridgeShortcuts, unregisterBridgeShortcuts } from './shortcuts'
@@ -33,6 +33,7 @@ import {
   NATIVE_SLOTS,
   SLOT_LABELS,
   type BoardEntry,
+  type BoardStatus,
   type BootItem,
   type CompanionStyle,
   type DeckId,
@@ -42,6 +43,8 @@ import {
   type FocusToolSlotId,
   type FxEvent,
   type FxTier,
+  type GitRepoActionKind,
+  type GitRepoActionResult,
   type IntelBundle,
   type LayoutMode,
   type LayoutResult,
@@ -99,6 +102,12 @@ let pillDismissed = false
 let miniSlot: SlotId | null = null
 let magnet: MagnetPreview = { targetSlot: null, draggedSlot: null, kind: null }
 let hasMaximizedApp = false
+let observatoryMode = true
+let hasActivatedDock = false
+let slotSnapshots: Partial<Record<NativeSlotId, string>> = {}
+let slotRepoBindings: Partial<Record<NativeSlotId, string[]>> = {}
+let passiveScanTicks = 0
+let assemblePollTimers: NodeJS.Timeout[] = []
 const pausedSenders = new Set<number>()
 const isModalOpen = (): boolean => pausedSenders.size > 0
 let displaySig = ''
@@ -115,6 +124,7 @@ let cachedObsidianVaults: ObsidianVaultInfo[] = []
 let activeTrayCallbacks: {
   onShowBridge: () => void
   onAssembleBridge: () => void
+  onToggleObservatory: () => void
   onRedockAll: () => void
   onToggleSound: () => void
   onQuit: () => void
@@ -232,6 +242,10 @@ function getShellState(shellInst: ShellInstance): ShellState {
     magnet,
     magnetTarget: magnet.targetSlot,
     hasMaximizedApp,
+    observatoryMode,
+    hasActivatedDock,
+    slotSnapshots,
+    slotRepoBindings,
     layout: shellInst.layout,
     boot: bootItems,
     booted,
@@ -353,7 +367,11 @@ function defaultPillPos(): { x: number; y: number } {
 function syncReturnPill(): void {
   if (!returnPillWin || returnPillWin.isDestroyed()) return
   const primaryVisible = shells[0] && !shells[0].win.isDestroyed() && shells[0].win.isVisible()
-  const shouldShow = booted && Boolean(primaryVisible) && (hasMaximizedApp || focus !== null || popoutSlot !== null)
+  const shouldShow =
+    booted &&
+    !observatoryMode &&
+    Boolean(primaryVisible) &&
+    (hasMaximizedApp || focus !== null || popoutSlot !== null)
   if (!shouldShow) {
     pillDismissed = false
     if (returnPillWin.isVisible()) returnPillWin.hide()
@@ -390,6 +408,68 @@ function clearAllModalLocks(): void {
   }
 }
 
+/**
+ * 缩回前 / 切小格前抓拍真实原生窗高清快照（PNG DataURL），
+ * 彻底消灭 Chromium/Electron 窗口藏壳后因 WindowOcclusionTracker 停绘导致的 DWM 空白框！
+ */
+async function captureSlotSnapshot(slot: NativeSlotId): Promise<void> {
+  if (isSmokeMode) return
+  const managed = dockEngine.getManaged(slot)
+  if (!managed) return
+  try {
+    const sources = await desktopCapturer.getSources({
+      types: ['window'],
+      thumbnailSize: { width: 960, height: 600 }
+    })
+    const hwndPrefix = `window:${managed.hwnd}:`
+    const found =
+      sources.find((s) => s.id.startsWith(hwndPrefix)) ??
+      sources.find((s) => managed.title && s.name && s.name.toLowerCase() === managed.title.toLowerCase()) ??
+      sources.find((s) => managed.title && s.name && s.name.toLowerCase().includes(managed.title.toLowerCase().slice(0, 16)))
+    if (!found) return
+    const size = found.thumbnail.getSize()
+    if (size.width < 40 || size.height < 40) return
+    const url = found.thumbnail.toDataURL()
+    if (url && url.length > 256) {
+      slotSnapshots = { ...slotSnapshots, [slot]: url }
+    }
+  } catch {
+    // 忽略抓拍权限或瞬时窗口失效异常
+  }
+}
+
+function clearAssembleTimers(): void {
+  for (const t of assemblePollTimers) clearTimeout(t)
+  assemblePollTimers = []
+}
+
+function launchSlotWithPoll(slot: NativeSlotId): { ok: boolean; error?: string } {
+  const entry = Object.values(loaded.config.apps).find((a) => a.slot === slot)
+  if (!entry) return { ok: false, error: '未找到应用配置' }
+  const res = launchSingleApp(entry)
+  if (res.ok) {
+    const delays = [1500, 3500, 5000, 8000, 11500, 14500]
+    let docked = false
+    let retried = false
+    for (const ms of delays) {
+      const t = setTimeout(() => {
+        if (docked || !booted || observatoryMode) return
+        syncDocking({ force: true })
+        const st = dockStatuses[slot]?.status
+        if (st && st !== 'missing') {
+          docked = true
+          emitFx({ type: 'teleport', toSlot: slot, label: `⚡ ${entry.label} 已自动入位` })
+        } else if (ms >= 5000 && !retried) {
+          retried = true
+          launchSingleApp(entry)
+        }
+      }, ms)
+      assemblePollTimers.push(t)
+    }
+  }
+  return res
+}
+
 function syncDocking(options: { force?: boolean } = {}): void {
   if (shells.length === 0) return
   recomputeLayouts()
@@ -407,6 +487,20 @@ function syncDocking(options: { force?: boolean } = {}): void {
       }
     })
 
+  // 开机深空待命态 / 🌌 星海观景态：绝不挪动或抢占外部软件，仅被动探测在线态并保持外壳在前
+  if (observatoryMode) {
+    if (booted) {
+      dockStatuses = dockEngine.getPassiveStatuses(loaded.config.apps)
+      hasMaximizedApp = false
+      if (hasActivatedDock && activeShells[0]) {
+        dockEngine.elevateShellOverAll(activeShells[0].hwnd)
+      }
+    }
+    webViews.setOverlayPaused(true)
+    broadcastState()
+    return
+  }
+
   if (activeShells.length > 0 && booted) {
     dockStatuses = dockEngine.applyLayout(loaded.config.apps, activeShells, {
       force: options.force,
@@ -415,6 +509,7 @@ function syncDocking(options: { force?: boolean } = {}): void {
     })
     hasMaximizedApp = Object.values(dockStatuses).some((d) => d?.status === 'maximized')
   }
+  webViews.setOverlayPaused(isModalOpen())
   webViews.sync(
     loaded.config.web,
     shells.map((s) => ({ win: s.win, layout: s.layout })),
@@ -551,11 +646,86 @@ function restoreEverythingToBridge(forceRedock = true): void {
   emitFx({ type: 'teleport', label: '已归位星桥' })
 }
 
+async function setObservatoryMode(open: boolean): Promise<void> {
+  if (open) {
+    if (focusRaiseTimer) {
+      clearTimeout(focusRaiseTimer)
+      focusRaiseTimer = null
+    }
+    if (!observatoryMode) {
+      if (popoutSlot) await captureSlotSnapshot(popoutSlot)
+      else if (
+        stageViewMode === 'focus' &&
+        (activeFocusTool === 'githubDesktop' || activeFocusTool === 'obsidian' || activeFocusTool === 'feishuMinutes')
+      ) {
+        await captureSlotSnapshot(activeFocusTool)
+      }
+    }
+    clearAssembleTimers()
+    observatoryMode = true
+    focus = null
+    popoutSlot = null
+    hasMaximizedApp = false
+    clearAllModalLocks()
+    if (shells[0] && !shells[0].win.isDestroyed()) {
+      pulseShellToForeground(shells[0].win, true)
+      if (hasActivatedDock) dockEngine.elevateShellOverAll(shells[0].hwnd)
+    }
+    syncDocking()
+    setTimeout(() => {
+      if (observatoryMode && shells[0] && !shells[0].win.isDestroyed()) {
+        pulseShellToForeground(shells[0].win, true)
+        if (hasActivatedDock) dockEngine.elevateShellOverAll(shells[0].hwnd)
+      }
+    }, 90)
+    return
+  }
+
+  // 退出观景态：若本次尚未激活过实战吸附，则按默认「归位星桥」拉起并吸附全部工具；已激活过则 0ms 无损恢复
+  if (!hasActivatedDock) {
+    await assembleFullBridge({ launchMissing: true })
+    return
+  }
+  observatoryMode = false
+  restoreEverythingToBridge(true)
+}
+
+async function activateSingleTool(slot: NativeSlotId): Promise<{ ok: boolean; error?: string }> {
+  observatoryMode = false
+  hasActivatedDock = true
+  clearAllModalLocks()
+  focus = null
+  popoutSlot = null
+  if (FOCUS_TOOL_SLOTS.includes(slot as FocusToolSlotId)) {
+    deck = 1
+    preset = 'default'
+    stageViewMode = 'focus'
+    activeFocusTool = slot as FocusToolSlotId
+  }
+  if (shells[0] && !shells[0].win.isDestroyed()) {
+    pulseShellToForeground(shells[0].win, false)
+  }
+  persistPrefs()
+  syncDocking({ force: true })
+  const st = dockStatuses[slot]?.status
+  if (!st || st === 'missing') {
+    return launchSlotWithPoll(slot)
+  }
+  dockEngine.focusSlot(slot)
+  setTimeout(() => {
+    if (booted && !isModalOpen() && !observatoryMode) {
+      dockEngine.ensureBridgeZOrder()
+      dockEngine.focusSlot(slot)
+    }
+  }, 160)
+  return { ok: true }
+}
+
 /**
  * 一键召唤回并整理归位完整星桥（Summon & Assemble）：
- * 1. 清除一切浮层锁、全屏、聚焦、弹起与脱壳混乱状态，回到完整主甲板形态；
- * 2. 前景脉冲破顶，扫描并召回所有已运行工具（含最小化、后台或从桌面单开的应用）吸附回各自自适应格位；
- * 3. 将焦点合法交接给顶层实窗，杜绝 Windows 11 外壳遮挡空壳现象；可选补齐未启动工具。
+ * 1. 解除深空待命态与一切浮层/全屏/弹起/脱壳状态，回到完整主甲板形态；
+ * 2. 立即把所有已运行工具 0ms 吸附入位，并默认自动启动所有尚未启动的核心工具（右键可仅吸已开）；
+ * 3. 对新启动工具采用多档位渐进吸附探测（含飞书单实例锁自动补偿重唤），全部就位自动收尾。
  */
 async function assembleFullBridge(opts: { launchMissing?: boolean } = {}): Promise<{
   ok: boolean
@@ -563,7 +733,11 @@ async function assembleFullBridge(opts: { launchMissing?: boolean } = {}): Promi
   names: string[]
   missingCount: number
 }> {
+  const launchMissing = opts.launchMissing ?? true
+  clearAssembleTimers()
   clearAllModalLocks()
+  observatoryMode = false
+  hasActivatedDock = true
   focus = null
   popoutSlot = null
   hasMaximizedApp = false
@@ -594,7 +768,7 @@ async function assembleFullBridge(opts: { launchMissing?: boolean } = {}): Promi
   const topHwnd = dockEngine.getTopSnappedHwnd()
   if (topHwnd) focusWindow(topHwnd)
   setTimeout(() => {
-    if (booted && !isModalOpen()) {
+    if (booted && !isModalOpen() && !observatoryMode) {
       dockEngine.ensureBridgeZOrder()
       const h = dockEngine.getTopSnappedHwnd()
       if (h) focusWindow(h)
@@ -608,19 +782,39 @@ async function assembleFullBridge(opts: { launchMissing?: boolean } = {}): Promi
     const st = dockStatuses[entry.slot]
     if (st && st.status !== 'missing') {
       summonedNames.push(entry.label)
-    } else if (!entry.windowIndex) {
+    } else if (!entry.windowIndex && entry.autoLaunch !== false) {
       missingEntries.push({ key, entry })
     }
   }
 
-  if (opts.launchMissing && missingEntries.length > 0) {
+  if (launchMissing && missingEntries.length > 0 && !isNoLaunchMode && !isSmokeMode) {
     for (const m of missingEntries) {
       launchSingleApp(m.entry)
     }
-    setTimeout(() => {
-      syncDocking({ force: true })
-      emitFx({ type: 'teleport', label: '⚡ 补齐工具已吸附入位' })
-    }, 3200)
+    const remaining = new Set(missingEntries.map((m) => m.entry.slot))
+    const retried = new Set<NativeSlotId>()
+    const delays = [1800, 3800, 5500, 8200, 11500, 14800]
+    for (const ms of delays) {
+      const t = setTimeout(() => {
+        if (remaining.size === 0 || !booted || observatoryMode) return
+        syncDocking({ force: true })
+        for (const slot of [...remaining]) {
+          const st = dockStatuses[slot]?.status
+          if (st && st !== 'missing') {
+            remaining.delete(slot)
+          } else if (ms >= 5500 && !retried.has(slot)) {
+            retried.add(slot)
+            const entry = missingEntries.find((m) => m.entry.slot === slot)?.entry
+            if (entry) launchSingleApp(entry)
+          }
+        }
+        if (remaining.size === 0) {
+          emitFx({ type: 'teleport', label: '⚡ 全部核心工具已自动启动并吸附入位' })
+          clearAssembleTimers()
+        }
+      }, ms)
+      assemblePollTimers.push(t)
+    }
   }
 
   persistPrefs()
@@ -695,11 +889,20 @@ function createShellWindow(desc: DisplayDescriptor, role: ShellRole): ShellInsta
   win.on('minimize', () => dockEngine.resetDragState())
   win.on('restore', scheduleMoveResizeSync)
   const scheduleZGuard = (delayMs = 45): void => {
-    if (!booted || isModalOpen()) return
+    if (!booted || isModalOpen() || observatoryMode) return
     if (focusRaiseTimer) clearTimeout(focusRaiseTimer)
     focusRaiseTimer = setTimeout(() => {
       focusRaiseTimer = null
-      if (!booted || isModalOpen() || win.isDestroyed() || win.isMinimized() || !win.isVisible()) return
+      if (
+        !booted ||
+        isModalOpen() ||
+        observatoryMode ||
+        win.isDestroyed() ||
+        win.isMinimized() ||
+        !win.isVisible()
+      ) {
+        return
+      }
       dockEngine.ensureBridgeZOrder()
     }, delayMs)
   }
@@ -741,6 +944,9 @@ function rebuildShellsForDisplays(): void {
   if (typeof saved?.sidebarCollapsed === 'boolean') sidebarCollapsed = saved.sidebarCollapsed
   if (saved?.pillPos && Number.isFinite(saved.pillPos.x) && Number.isFinite(saved.pillPos.y)) {
     pillPos = saved.pillPos
+  }
+  if (saved?.slotRepoBindings && typeof saved.slotRepoBindings === 'object') {
+    slotRepoBindings = saved.slotRepoBindings
   }
   if (saved?.theme) theme = saved.theme
   if (saved?.fxTier) fxTier = saved.fxTier
@@ -788,6 +994,7 @@ function persistPrefs(): void {
       activeUtilSlot,
       sidebarCollapsed,
       pillPos: pillPos ?? undefined,
+      slotRepoBindings,
       theme,
       fxTier,
       companionStyle,
@@ -813,6 +1020,15 @@ async function performDispatch(req: {
   kind?: BoardEntry['kind']
 }): Promise<{ ok: boolean; entry?: BoardEntry; detail?: string }> {
   let switchedDeck = false
+  if (observatoryMode) {
+    observatoryMode = false
+    hasActivatedDock = true
+    switchedDeck = true
+    if (shells[0] && !shells[0].win.isDestroyed()) {
+      pulseShellToForeground(shells[0].win, false)
+    }
+    syncDocking({ force: true })
+  }
   const targetDeck = findDeckForSlot(req.to)
   if (mode === 'deck' && targetDeck) {
     let changed = false
@@ -954,6 +1170,82 @@ async function refreshProjectData(): Promise<void> {
   broadcastState()
 }
 
+async function dispatchAutoTriage(): Promise<{ ok: boolean; detail?: string }> {
+  await refreshProjectData()
+  const openTasks = board.listOpen(20)
+  const taskLines =
+    openTasks.length > 0
+      ? openTasks
+          .map(
+            (t, idx) =>
+              `${idx + 1}. [#${t.id}] [${t.status}] ${t.from}→${t.to}｜${t.title ?? t.text.slice(0, 36)}\n   摘要：${t.text.replace(/\s+/g, ' ').slice(0, 120)}`
+          )
+          .join('\n')
+      : '（当前无未结案任务，请巡检下方各仓库状态并清理遗留问题）'
+  const gitLines = repoStatuses
+    .map(
+      (r) =>
+        `- ${r.name} (${r.branch ?? '?'}): ✎${r.changes} ↑${r.ahead} ↓${r.behind}${r.needsFetch ? ' [建议Fetch]' : ''}`
+    )
+    .join('\n')
+
+  const prompt = [
+    '【星桥主 Agent 自动接管分诊（L1/L2/L3 自治护栏）】',
+    '请按以下规则合理处理当前任务板未结案工单与仓库状态，并调用 onebrain-bridge-dispatch 的 starbridge.ps1 自动回写每条工单状态（board-update / board-delete）：',
+    '• L1 全自动执行：清理重复/过时工单、执行 git fetch 探测、读取项目进展与撰写草稿，处理完直接回写 status=done 并附一句话结论；',
+    '• L2 跨引擎协同：需中文润色派给豆包，需独立挑刺(M8)派给 Gemini，并回写 status=running/review；',
+    '• L3 不可逆/外发动作必须停下待人工确认：公开仓 git push、删真实文件等先做好零泄露核验与提交摘要，把工单标为 status=review + riskLevel=L3 等指挥官在底栏滚动条确认。',
+    '',
+    `当前未结案任务（${openTasks.length} 条）：`,
+    taskLines,
+    '',
+    '当前仓库同步快照：',
+    gitLines || '（无受管仓库）'
+  ].join('\n')
+
+  return performDispatch({
+    to: 'command',
+    text: prompt,
+    from: '任务板 · 智能分诊',
+    ensembleId: 'command',
+    kind: 'system'
+  })
+}
+
+async function handleGitRepoAction(
+  repoPath: string,
+  action: GitRepoActionKind,
+  message?: string
+): Promise<GitRepoActionResult> {
+  const norm = path.resolve(repoPath).toLowerCase()
+  const matched = loaded.config.repos.find((r) => path.resolve(r.path).toLowerCase() === norm)
+  if (!matched) {
+    return { ok: false, action, repoPath, detail: '拒绝操作未登记在星桥白名单中的仓库路径' }
+  }
+  const res = await executeGitRepoAction(matched, action, {
+    message,
+    githubDesktopExe: loaded.config.apps.githubDesktop?.exe ?? ''
+  })
+  if (action !== 'open-desktop') {
+    await refreshProjectData()
+  }
+  if (res.ok && (action === 'commit' || action === 'push' || action === 'pull')) {
+    board.append({
+      from: matched.name,
+      to: 'GitHub',
+      ensembleId: 'shared-git',
+      kind: 'system',
+      title: `Git ${action.toUpperCase()} · ${matched.name}`,
+      text: res.detail,
+      status: 'done',
+      riskLevel: action === 'push' ? 'L3' : 'L1',
+      resolution: res.detail
+    })
+    broadcastState()
+  }
+  return res
+}
+
 function startMagnetWatcher(): void {
   if (isSmokeMode || magnetInterval) return
   magnetInterval = setInterval(async () => {
@@ -961,6 +1253,18 @@ function startMagnetWatcher(): void {
       (s) => !s.win.isDestroyed() && s.win.isVisible() && !s.win.isMinimized()
     )
     if (!booted || !anyShellActive || magnetTickBusy) return
+    if (observatoryMode) {
+      passiveScanTicks += 1
+      if (passiveScanTicks >= 10) {
+        passiveScanTicks = 0
+        const nextStatuses = dockEngine.getPassiveStatuses(loaded.config.apps)
+        if (JSON.stringify(nextStatuses) !== JSON.stringify(dockStatuses)) {
+          dockStatuses = nextStatuses
+          broadcastState()
+        }
+      }
+      return
+    }
     magnetTickBusy = true
     try {
       const res = await dockEngine.tickMagnet()
@@ -972,6 +1276,7 @@ function startMagnetWatcher(): void {
       hasMaximizedApp = res.hasMaximizedApp
 
       if (res.popoutReturned) {
+        await captureSlotSnapshot(res.popoutReturned)
         popoutSlot = null
         syncDocking({ force: true })
         emitFx({
@@ -1033,14 +1338,15 @@ function startMagnetWatcher(): void {
 async function runBootSequence(): Promise<void> {
   const myToken = ++bootRunToken
   booted = false
+  observatoryMode = true
+  hasActivatedDock = false
   webViews.setOverlayPaused(true)
-  const appEntries = Object.entries(loaded.config.apps)
 
   bootItems = [
     { id: 'vpn', label: 'VPN 英国节点（Clash Verge）', status: 'pending' },
-    ...appEntries.map(([k, a]) => ({ id: `app:${k}`, label: a.label, status: 'pending' as const })),
-    { id: 'bridge', label: '本地派单 Bridge + METR 任务板', status: 'pending' },
-    { id: 'dock', label: '跨格位磁吸引擎就绪', status: 'pending' }
+    { id: 'scan', label: '桌面工具被动巡检（不自动弹窗）', status: 'pending' },
+    { id: 'bridge', label: '本地自治派单 Bridge + METR 任务板', status: 'pending' },
+    { id: 'cosmic', label: '深空 6 级舰桥跃迁就绪', status: 'pending' }
   ]
   broadcastState()
 
@@ -1049,10 +1355,11 @@ async function runBootSequence(): Promise<void> {
     broadcastState()
   }
 
-  setItem('vpn', { status: 'running', detail: '正在检查代理状态...' })
-  vpnState = isNoLaunchMode
-    ? await getVpnStatus(loaded.config.vpn)
-    : await connectPreferredVpn(loaded.config.vpn)
+  setItem('vpn', { status: 'running', detail: '正在探测代理节点...' })
+  vpnState =
+    isNoLaunchMode || isSmokeMode
+      ? await getVpnStatus(loaded.config.vpn)
+      : await connectPreferredVpn(loaded.config.vpn)
   setItem('vpn', {
     status: vpnState.status === 'ok' ? 'ok' : 'warn',
     detail: vpnState.node
@@ -1060,26 +1367,27 @@ async function runBootSequence(): Promise<void> {
       : vpnState.detail
   })
 
-  const excludeHwnds = new Set(shells.map((s) => s.hwnd))
-  await Promise.all(
-    appEntries.map(async ([key, entry]) => {
-      const id = `app:${key}`
-      setItem(id, { status: 'running', detail: isNoLaunchMode ? '探测运行窗口...' : '正在检查/启动...' })
-      const res = await ensureAppRunning(
-        key,
-        isNoLaunchMode ? { ...entry, autoLaunch: false } : entry,
-        excludeHwnds,
-        15000
-      )
-      setItem(id, { status: res.status, detail: res.detail })
-      if (res.status === 'warn') pushNoise('boot', `${entry.label} 按需未启动`, res.detail ?? '')
-    })
-  )
+  // 开机深空待命态：绝不自动启动或挪动任何外部原生软件，仅做只读扫描反馈给轨道信标
+  setItem('scan', { status: 'running', detail: '只读探测在线工具...' })
+  dockStatuses = dockEngine.getPassiveStatuses(loaded.config.apps)
+  const onlineCount = Object.values(dockStatuses).filter((d) => d && d.status !== 'missing').length
+  const totalCore = Object.values(loaded.config.apps).filter((a) => !a.windowIndex).length
+  setItem('scan', {
+    status: 'ok',
+    detail: `已在线 ${onlineCount}/${totalCore} 个工具（点「🧲 归位星桥」一键拉起并吸附）`
+  })
 
-  setItem('bridge', { status: 'running', detail: '启动本地环回派单服务...' })
+  setItem('bridge', { status: 'running', detail: '启动本地环回自治桥接服务...' })
   try {
     const desc = await bridgeServer.start({
-      getHealth: () => ({ mode, deck, preset, machine: loaded.machine }),
+      getHealth: () => ({
+        mode,
+        deck,
+        preset,
+        observatoryMode,
+        hasActivatedDock,
+        machine: loaded.machine
+      }),
       dispatch: performDispatch,
       setDeck: (d) => {
         emitFx({ type: 'warp', label: `跃迁至甲板 ${d}` })
@@ -1090,52 +1398,42 @@ async function runBootSequence(): Promise<void> {
         syncDocking()
       },
       triggerFx: emitFx,
-      listBoard: () => board.list(40),
+      listBoard: (openOnly) => (openOnly ? board.listOpen(40) : board.list(40)),
       postBoard: (entry) => {
         const saved = board.append(entry)
         broadcastState()
         return saved
-      }
+      },
+      updateBoard: (id, patch) => {
+        const updated = board.updateEntry(id, patch)
+        if (updated) broadcastState()
+        return updated
+      },
+      deleteBoard: (id) => {
+        const ok = board.deleteEntry(id)
+        if (ok) broadcastState()
+        return ok
+      },
+      clearDoneBoard: () => {
+        const removed = board.clearDone()
+        if (removed > 0) broadcastState()
+        return removed
+      },
+      getGitSummary: () => repoStatuses
     })
     setItem('bridge', { status: 'ok', detail: `127.0.0.1:${desc.port} 已就绪` })
   } catch (err) {
     setItem('bridge', { status: 'warn', detail: err instanceof Error ? err.message : '启动失败' })
   }
 
-  const savedOrigins: Array<{ hwnd: number; rect: PhysicalRect; maximized: boolean }> = []
-  if (isSmokeMode) {
-    const pre = dockEngine.scan(loaded.config.apps)
-    for (const m of Object.values(pre)) {
-      if (!m) continue
-      const st = getWindowState(m.hwnd)
-      if (st.rect) savedOrigins.push({ hwnd: m.hwnd, rect: st.rect, maximized: st.maximized })
-    }
-  }
-
   if (myToken !== bootRunToken) return
 
+  setItem('cosmic', { status: 'ok', detail: '银河系 → 地月跃迁通道开启' })
   booted = true
-  webViews.setOverlayPaused(isModalOpen())
   if (!isSmokeMode && shells[0] && !shells[0].win.isDestroyed()) {
-    pulseShellToForeground(shells[0].win, false)
+    pulseShellToForeground(shells[0].win, true)
   }
-  syncDocking({ force: true })
-  if (!isSmokeMode) {
-    const topHwnd = dockEngine.getTopSnappedHwnd()
-    if (topHwnd) focusWindow(topHwnd)
-    setTimeout(() => {
-      if (booted && !isModalOpen()) dockEngine.ensureBridgeZOrder()
-    }, 180)
-  }
-  const dockedCount = Object.values(dockStatuses).filter(
-    (d) =>
-      d?.status === 'docked' ||
-      d?.status === 'portal' ||
-      d?.status === 'popout' ||
-      d?.status === 'overflow' ||
-      d?.status === 'hidden'
-  ).length
-  setItem('dock', { status: 'ok', detail: `已接入 ${dockedCount} 个原生窗口（跨格位磁吸在线）` })
+  syncDocking()
 
   startMagnetWatcher()
   await refreshProjectData()
@@ -1158,6 +1456,7 @@ async function runBootSequence(): Promise<void> {
       timestamp: new Date().toISOString(),
       machine: loaded.machine,
       mode,
+      observatoryMode,
       stageViewMode,
       displaySig,
       bridgePort: bridgeServer.getPort(),
@@ -1175,7 +1474,6 @@ async function runBootSequence(): Promise<void> {
       fs.writeFileSync(smokeOutPath, JSON.stringify(report, null, 2), 'utf-8')
     }
     dockEngine.releaseAll()
-    for (const o of savedOrigins) restoreWindowRaw(o.hwnd, o.rect, o.maximized)
     bridgeServer.stop()
     webViews.destroyAll()
     quitting = true
@@ -1221,7 +1519,8 @@ if (!gotLock) {
 
     const trayCallbacks = {
       onShowBridge: () => restoreEverythingToBridge(true),
-      onAssembleBridge: () => void assembleFullBridge({ launchMissing: false }),
+      onAssembleBridge: () => void assembleFullBridge({ launchMissing: true }),
+      onToggleObservatory: () => void setObservatoryMode(!observatoryMode),
       onRedockAll: () => syncDocking({ force: true }),
       onToggleSound: () => {
         sound = !sound
@@ -1257,6 +1556,15 @@ if (!gotLock) {
         syncDocking()
       },
       setStageViewMode: (next) => {
+        if (stageViewMode === 'focus' && next !== 'focus') {
+          if (
+            activeFocusTool === 'githubDesktop' ||
+            activeFocusTool === 'obsidian' ||
+            activeFocusTool === 'feishuMinutes'
+          ) {
+            void captureSlotSnapshot(activeFocusTool)
+          }
+        }
         stageViewMode = next
         focus = null
         popoutSlot = null
@@ -1271,6 +1579,8 @@ if (!gotLock) {
         syncDocking({ force: true })
       },
       setFocusTool: (slot) => {
+        observatoryMode = false
+        hasActivatedDock = true
         activeFocusTool = slot
         deck = 1
         preset = 'default'
@@ -1283,7 +1593,7 @@ if (!gotLock) {
         dockEngine.focusSlot(slot)
         // 若目标应用刚从最小化唤醒，160ms 后二次校验 Z 序确保 100% 浮于外壳之上
         setTimeout(() => {
-          if (booted && !isModalOpen() && stageViewMode === 'focus' && activeFocusTool === slot) {
+          if (booted && !isModalOpen() && !observatoryMode && stageViewMode === 'focus' && activeFocusTool === slot) {
             dockEngine.ensureBridgeZOrder()
             dockEngine.focusSlot(slot)
           }
@@ -1297,6 +1607,9 @@ if (!gotLock) {
         syncDocking({ force: true })
       },
       setUtilViewMode: (next) => {
+        if (next === 'split' && utilViewMode !== 'split') {
+          void captureSlotSnapshot(activeUtilSlot)
+        }
         utilViewMode = next
         popoutSlot = null
         emitFx({ type: 'warp', label: next === 'split' ? '工具舱三并排自适应' : '工具舱单窗大格' })
@@ -1315,7 +1628,14 @@ if (!gotLock) {
         persistPrefs()
         syncDocking({ force: true })
       },
-      popoutPortal: (slot) => {
+      setObservatoryMode,
+      activateSingleTool,
+      popoutPortal: async (slot) => {
+        const closingSlot = popoutSlot && (slot === null || slot === popoutSlot) ? popoutSlot : null
+        if (closingSlot) {
+          // 缩回前 1 帧抓拍真实实窗高清快照，彻底消灭缩回后空白框！
+          await captureSlotSnapshot(closingSlot)
+        }
         popoutSlot = popoutSlot === slot ? null : slot
         pillDismissed = false
         if (popoutSlot) emitFx({ type: 'teleport', toSlot: popoutSlot, label: '聚焦弹起实窗交互' })
@@ -1400,32 +1720,7 @@ if (!gotLock) {
         dockEngine.detachSlot(slot)
         syncDocking()
       },
-      launchSlot: (slot) => {
-        const entry = Object.values(loaded.config.apps).find((a) => a.slot === slot)
-        if (!entry) return { ok: false, error: '未找到应用配置' }
-        const res = launchSingleApp(entry)
-        if (res.ok) {
-          // 渐进式多档位自动吸附探测（适配豆包 10s / 飞书 6s 冷启动；若 4.5s 撞单实例锁未出窗自动补偿拉起一次）
-          const delays = [1500, 3500, 5000, 8000, 11500, 14500]
-          let docked = false
-          let retried = false
-          for (const ms of delays) {
-            setTimeout(() => {
-              if (docked || !booted) return
-              syncDocking({ force: true })
-              const st = dockStatuses[slot]?.status
-              if (st && st !== 'missing') {
-                docked = true
-                emitFx({ type: 'teleport', toSlot: slot, label: `⚡ ${entry.label} 已自动入位` })
-              } else if (ms >= 5000 && !retried) {
-                retried = true
-                launchSingleApp(entry)
-              }
-            }, ms)
-          }
-        }
-        return res
-      },
+      launchSlot: (slot) => launchSlotWithPoll(slot),
       dispatchText: performDispatch,
       postBoardNote: (text, to = '全体舰桥', ensembleId) => {
         if (!text.trim()) return
@@ -1436,10 +1731,25 @@ if (!gotLock) {
         board.advanceStatus(id)
         broadcastState()
       },
+      updateBoardStatus: (id, status: BoardStatus) => {
+        board.updateStatus(id, status)
+        broadcastState()
+      },
+      deleteBoardEntry: (id) => {
+        const ok = board.deleteEntry(id)
+        if (ok) broadcastState()
+        return ok
+      },
+      clearDoneBoard: () => {
+        const removed = board.clearDone()
+        if (removed > 0) broadcastState()
+        return removed
+      },
       attachBoardArtifact: (id, artifactPath) => {
         board.attachArtifact(id, artifactPath)
         broadcastState()
       },
+      dispatchAutoTriage,
       triggerEnsemble: triggerEnsembleAction,
       openObsidianVault: async (vaultName) => {
         await shell.openExternal(`obsidian://open?vault=${encodeURIComponent(vaultName)}`)
@@ -1533,6 +1843,12 @@ if (!gotLock) {
         )
         saveLocalRepos(projectRoot, loaded.config.repos, loaded.machine)
         await refreshProjectData()
+      },
+      gitRepoAction: handleGitRepoAction,
+      setSlotRepoBindings: (slot, repoPaths) => {
+        slotRepoBindings = { ...slotRepoBindings, [slot]: repoPaths }
+        persistPrefs()
+        broadcastState()
       },
       setOverlayPaused: (senderId, paused) => {
         const wasOpen = isModalOpen()
@@ -1677,8 +1993,9 @@ if (!gotLock) {
           }
         },
         onRedockAll: () => syncDocking({ force: true }),
-        onAssembleBridge: () => void assembleFullBridge({ launchMissing: false }),
+        onAssembleBridge: () => void assembleFullBridge({ launchMissing: true }),
         onRestoreToBridge: () => restoreEverythingToBridge(true),
+        onToggleObservatory: () => void setObservatoryMode(!observatoryMode),
         onToggleBridgeVisibility: toggleBridgeVisibility
       })
       for (const conflict of scReport.conflicts) {
@@ -1712,6 +2029,7 @@ if (!gotLock) {
 
   app.on('before-quit', () => {
     quitting = true
+    clearAssembleTimers()
     if (magnetInterval) clearInterval(magnetInterval)
     if (gitInterval) clearInterval(gitInterval)
     if (vpnInterval) clearInterval(vpnInterval)

@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { ShellState } from '@shared/types'
+import type { CosmicHudSnapshot } from '../components/cosmic/cosmicEngine'
 
 const SLICE_KEYS = [
   'layout',
@@ -15,7 +16,9 @@ const SLICE_KEYS = [
   'boot',
   'webUrls',
   'radarSettings',
-  'obsidianVaults'
+  'obsidianVaults',
+  'slotSnapshots',
+  'slotRepoBindings'
 ] as const
 
 const prevJsonCache = new WeakMap<ShellState, Map<string, string>>()
@@ -68,11 +71,15 @@ interface BridgeUiStore {
   state: ShellState | null
   toast: string | null
   gitOpen: boolean
+  gitModalRepoPath: string | null
+  activeTaskEntryId: string | null
   topoExpanded: boolean
   settingsOpen: boolean
   noiseOpen: boolean
   sidebarDrawerOpen: boolean
   demoOpen: boolean
+  pureStargaze: boolean
+  cosmicHud: CosmicHudSnapshot | null
   projTab: 'projects' | 'board'
   guideTab: 'topo' | 'guide'
   selectedEnsembleNode: string | null
@@ -81,11 +88,15 @@ interface BridgeUiStore {
   setShellState: (next: ShellState) => void
   flashToast: (msg: string) => void
   setGitOpen: (v: boolean) => void
+  setGitModalRepoPath: (repoPath: string | null) => void
+  setActiveTaskEntryId: (id: string | null) => void
   setTopoExpanded: (v: boolean) => void
   setSettingsOpen: (v: boolean) => void
   setNoiseOpen: (v: boolean) => void
   setSidebarDrawerOpen: (v: boolean) => void
   setDemoOpen: (v: boolean) => void
+  setPureStargaze: (v: boolean) => void
+  setCosmicHud: (snap: CosmicHudSnapshot) => void
   closeAllOverlays: () => void
   setProjTab: (tab: 'projects' | 'board') => void
   setGuideTab: (tab: 'topo' | 'guide') => void
@@ -100,11 +111,15 @@ export const useBridgeStore = create<BridgeUiStore>((set) => ({
   state: null,
   toast: null,
   gitOpen: false,
+  gitModalRepoPath: null,
+  activeTaskEntryId: null,
   topoExpanded: false,
   settingsOpen: false,
   noiseOpen: false,
   sidebarDrawerOpen: false,
   demoOpen: false,
+  pureStargaze: false,
+  cosmicHud: null,
   projTab: 'projects',
   guideTab: 'topo',
   selectedEnsembleNode: null,
@@ -121,18 +136,24 @@ export const useBridgeStore = create<BridgeUiStore>((set) => ({
     toastTimer = setTimeout(() => {
       toastTimer = null
       set((cur) => (cur.toast === msg ? { toast: null } : cur))
-    }, 3000)
+    }, 3200)
   },
 
   setGitOpen: (v) => set({ gitOpen: v }),
+  setGitModalRepoPath: (repoPath) => set({ gitModalRepoPath: repoPath }),
+  setActiveTaskEntryId: (id) => set({ activeTaskEntryId: id }),
   setTopoExpanded: (v) => set({ topoExpanded: v }),
   setSettingsOpen: (v) => set({ settingsOpen: v }),
   setNoiseOpen: (v) => set({ noiseOpen: v }),
   setSidebarDrawerOpen: (v) => set({ sidebarDrawerOpen: v }),
   setDemoOpen: (v) => set({ demoOpen: v }),
+  setPureStargaze: (v) => set({ pureStargaze: v }),
+  setCosmicHud: (snap) => set({ cosmicHud: snap }),
   closeAllOverlays: () =>
     set({
       gitOpen: false,
+      gitModalRepoPath: null,
+      activeTaskEntryId: null,
       topoExpanded: false,
       settingsOpen: false,
       noiseOpen: false,
