@@ -16,6 +16,7 @@ import {
   isWindowValid,
   minimizeWindow,
   raiseWindowNoActivate,
+  syncChromiumD3dChild,
   type NativeWindowInfo
 } from './win32'
 
@@ -287,10 +288,11 @@ export class DockEngine {
       if (!isWindowValid(m.hwnd) || !m.lastTarget) continue
       if (isWindowMinimized(m.hwnd)) continue
 
-      // 1. 最大化状态检测
+      // 1. 最大化状态检测（同时自动修复豆包等应用全屏后 D3D 渲染画布不跟随撑满的问题）
       const maxed = isWindowMaximized(m.hwnd)
       if (maxed) {
         hasMaximizedApp = true
+        syncChromiumD3dChild(m.hwnd)
         if (m.attach !== 'maximized') {
           m.attach = 'maximized'
           m.dragging = false
@@ -298,12 +300,16 @@ export class DockEngine {
         }
         continue
       } else if (m.attach === 'maximized') {
-        // 用户点原生还原按钮退出了全屏 -> 自动磁吸归位！
         m.attach = 'snapped'
         await animateWindowToRect(m.hwnd, m.lastTarget)
         snappedSlot = m.slot
         changed = true
         continue
+      }
+
+      // 在位正常态也静默巡检 D3D 子画布尺寸偏差（零开销、确保豆包永远严丝合缝铺满）
+      if (!mouseDown && m.attach === 'snapped') {
+        syncChromiumD3dChild(m.hwnd)
       }
 
       const actual = getVisibleFrameRect(m.hwnd) ?? getWindowRect(m.hwnd)
