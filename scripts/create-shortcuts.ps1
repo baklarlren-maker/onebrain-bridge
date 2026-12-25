@@ -48,11 +48,13 @@ if ($DryRun) {
 
 $wsh = New-Object -ComObject WScript.Shell
 
-# 1. 桌面快捷方式：星桥 OneBrain Bridge
+# 1. 桌面快捷方式：星桥 OneBrain Bridge（Electron 本身是 Windows GUI 程序，直启无黑框且避免 SW_HIDE 隐藏窗口）
+$mainEntry = Join-Path $root "out\main\index.js"
 $s1 = $wsh.CreateShortcut($starbridgeLnk)
-$s1.TargetPath = "$env:SystemRoot\System32\wscript.exe"
-$s1.Arguments = "`"$vbsLauncher`""
+$s1.TargetPath = $electronExe
+$s1.Arguments = "`"$mainEntry`""
 $s1.WorkingDirectory = $root
+$s1.WindowStyle = 1
 $s1.Description = "星桥 · 多工具统一工作台 —— 一键点火，全链路就绪"
 if (Test-Path $electronExe) { $s1.IconLocation = "$electronExe,0" }
 $s1.Save()

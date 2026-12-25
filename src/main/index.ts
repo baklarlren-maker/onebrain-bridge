@@ -204,9 +204,13 @@ function createShellWindow(desc: DisplayDescriptor, role: ShellRole): ShellInsta
 
   const inst: ShellInstance = { role, displayId: desc.id, win, hwnd, layout }
 
-  win.on('ready-to-show', () => {
-    win.show()
-  })
+  const showNow = (): void => {
+    if (win.isDestroyed()) return
+    if (!win.isVisible()) win.show()
+    if (role !== 'secondary') win.focus()
+  }
+  win.once('ready-to-show', showNow)
+  win.webContents.once('did-finish-load', showNow)
   win.on('move', scheduleSyncDocking)
   win.on('resize', scheduleSyncDocking)
   win.on('maximize', scheduleSyncDocking)
