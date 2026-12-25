@@ -2,7 +2,13 @@ import React from 'react'
 import { SLOT_LABELS, type NativeSlotId } from '@shared/types'
 import { useBridgeStore } from '../store/useBridgeStore'
 import { playSfx } from '../sound'
-import { COSMIC_BODIES, COSMIC_MAX_S, COSMIC_MIN_S, COSMIC_PORTALS } from './cosmic/cosmicData'
+import {
+  COSMIC_BODIES,
+  COSMIC_MAX_S,
+  COSMIC_MIN_S,
+  COSMIC_PORTALS,
+  COSMIC_SPEED_STEPS
+} from './cosmic/cosmicData'
 import { getCosmicController } from './StarfieldBg'
 
 const BEACON_SLOTS: NativeSlotId[] = [
@@ -127,6 +133,31 @@ export const CosmicHudOverlay: React.FC = React.memo(() => {
               ))}
             </div>
             <div className="cosmic-aha">💡 {bodyInfo.aha}</div>
+            {bodyInfo.key === 'carrier' && (
+              <div className="cosmic-carrier-actions">
+                <button
+                  className="mini-btn accent"
+                  onClick={() => {
+                    playSfx('beam', sound)
+                    ctrl?.launchCarrierSquadron()
+                    flashToast('⚡ 星桥号全甲板电磁弹射！6 架 AI 护航舰载机呼啸升空')
+                  }}
+                >
+                  ⚡ 舰载机齐飞弹射
+                </button>
+                <button
+                  className="mini-btn"
+                  onClick={async () => {
+                    playSfx('warp', sound)
+                    ctrl?.launchCarrierSquadron()
+                    const res = await window.starbridge.assembleBridge({ launchMissing: true })
+                    flashToast(`🧲 舰队全员归位：${res.summonedCount} 个在线工具已入槽`)
+                  }}
+                >
+                  🧲 全舰归位星桥
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -268,6 +299,37 @@ export const CosmicHudOverlay: React.FC = React.memo(() => {
               {hud?.tourActive && hud.tourDir > 0 ? '⏸ 暂停飞升' : '🔁 地月→银河'}
             </button>
             <button
+              className={`mini-btn ${hud?.showCarrier !== false ? 'accent' : ''}`}
+              title="显示或隐藏「星桥号」深空航空母舰（CVN-01）与 6 架 AI 护航舰载机"
+              onClick={() => {
+                playSfx('click', sound)
+                ctrl?.setShowCarrier(!(hud?.showCarrier ?? true))
+              }}
+            >
+              🛸 母舰
+            </button>
+            <button
+              className="mini-btn"
+              title="触发星桥号双斜角甲板电磁弹射，令 6 架 AI 舰载机依次呼啸起飞"
+              onClick={() => {
+                playSfx('beam', sound)
+                ctrl?.launchCarrierSquadron()
+                flashToast('⚡ 星桥号电磁弹射启动！6 架 AI 护航舰载机依次升空')
+              }}
+            >
+              ⚡ 弹射
+            </button>
+            <button
+              className="mini-btn"
+              title="曲速引擎跃迁至下一个核心星域（伴随超空间星轨特效）"
+              onClick={() => {
+                playSfx('warp', sound)
+                ctrl?.triggerWarpJump()
+              }}
+            >
+              🌀 曲速
+            </button>
+            <button
               className={`mini-btn ${hud?.showOrbits !== false ? 'accent' : ''}`}
               onClick={() => ctrl?.setShowOrbits(!(hud?.showOrbits ?? true))}
             >
@@ -279,16 +341,27 @@ export const CosmicHudOverlay: React.FC = React.memo(() => {
             >
               标注
             </button>
-            {[0, 1, 5].map((sp) => (
-              <button
-                key={sp}
-                className={`mini-btn ${(hud?.timeSpeed ?? 1) === sp ? 'accent' : ''}`}
-                onClick={() => ctrl?.setTimeSpeed(sp)}
-              >
-                {sp === 0 ? '⏸' : `${sp}×`}
-              </button>
-            ))}
+            <div className="cosmic-speed-group" role="group" aria-label="时间倍速档位（暂停与 1× 至 5×）">
+              {COSMIC_SPEED_STEPS.map((sp) => (
+                <button
+                  key={sp}
+                  className={`mini-btn ${(hud?.timeSpeed ?? 1) === sp ? 'accent' : ''}`}
+                  title={sp === 0 ? '暂停星体公转、自转与巡航' : `切换至 ${sp} 倍速运行`}
+                  onClick={() => {
+                    playSfx('click', sound)
+                    ctrl?.setTimeSpeed(sp)
+                  }}
+                >
+                  {sp === 0 ? '⏸' : `${sp}×`}
+                </button>
+              ))}
+            </div>
           </div>
+        </div>
+
+        <div className="cosmic-gesture-hint">
+          <span>✦ 滚轮无级缩放 · 左键 360° 拖拽旋转 · 右键星海指派航母战术航点 · 双击天体/深空曲速突进</span>
+          <span>{hud?.hasWaypoint ? '◎ 星桥号正加速飞赴战术航点...' : '🛸 点击航母或任意星球查看战备/天体百科'}</span>
         </div>
       </div>
     </div>

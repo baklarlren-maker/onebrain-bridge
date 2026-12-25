@@ -1,4 +1,4 @@
-// 星桥 · OneBrain Bridge v4.4 纯 Canvas 2D 深空 6 级宇宙渲染内核（Intel Arc 2GB 核显双档护航）
+// 星桥 · OneBrain Bridge v4.5 纯 Canvas 2D 写实级 6 尺度深空宇宙 + 星桥号航母渲染内核（Intel Arc 2GB 核显双档护航）
 import type { DeckId, FxTier, ThemeId } from '@shared/types'
 import {
   COSMIC_MAX_S,
@@ -17,6 +17,8 @@ import {
   type CosmicScaleId,
   type PlanetDef
 } from './cosmicData'
+import { drawPhotorealPlanet, type TexturedPlanetKey } from './planetTextures'
+import { StarBridgeCarrierFleet } from './carrierFleet'
 
 export interface CosmicHudSnapshot {
   s: number
@@ -28,6 +30,8 @@ export interface CosmicHudSnapshot {
   tourDir: 1 | -1
   showOrbits: boolean
   showLabels: boolean
+  showCarrier: boolean
+  hasWaypoint: boolean
   timeSpeed: number
   followDeck: boolean
   entryWarpActive: boolean
@@ -189,10 +193,18 @@ export class CosmicRenderer {
 
   private showOrbits = true
   private showLabels = true
+  private showCarrier = true
   private tourActive = false
   private tourDir: 1 | -1 = -1
   private selectedBody: string | null = null
   private followDeck = true
+
+  private carrier = new StarBridgeCarrierFleet()
+  private onlineSlots = new Set<string>()
+  private warpIntensity = 0
+  private ripples: Array<{ x: number; y: number; startMs: number; color: string }> = []
+  private meteors: Array<{ x: number; y: number; vx: number; vy: number; life: number; maxLife: number }> = []
+  private lastMeteorMs = 0
 
   private theme: ThemeId = 'deep-space'
   private tier: FxTier = 'high'
@@ -381,13 +393,90 @@ export class CosmicRenderer {
         uranus: 4.10,
         neptune: 4.22,
         nearby: 4.95,
-        milkyway: 5.85
+        milkyway: 5.85,
+        carrier: 0.45
       }
       if (targetMap[key] !== undefined) {
         this.setScale(targetMap[key], true)
       }
     }
     this.pushHud(true)
+  }
+
+  setOnlineSlots(slots: string[]): void {
+    this.onlineSlots = new Set(slots)
+  }
+
+  setShowCarrier(v: boolean): void {
+    this.showCarrier = v
+    if (!v && this.selectedBody === 'carrier') this.selectedBody = null
+    if (this.tier === 'low') this.drawFrame(performance.now(), true)
+    this.pushHud(true)
+  }
+
+  /** 右键星海任意处为「星桥号」深空航母指派战术航点 */
+  setCarrierWaypoint(clientX: number, clientY: number): void {
+    const rect = this.canvas.getBoundingClientRect()
+    const mx = clientX - rect.left
+    const my = clientY - rect.top
+    this.showCarrier = true
+    this.carrier.setWaypoint(mx, my)
+    this.ripples.push({ x: mx, y: my, startMs: performance.now(), color: '#fbbf24' })
+    this.startLoop()
+    this.pushHud(true)
+  }
+
+  /** 全甲板电磁弹射：6 架 AI 护航舰载机依次从斜角跑道齐飞 */
+  launchCarrierSquadron(): void {
+    this.showCarrier = true
+    this.carrier.triggerCatapultLaunch()
+    const pos = this.carrier.getPosition()
+    this.ripples.push({ x: pos.x, y: pos.y, startMs: performance.now(), color: '#38bdf8' })
+    this.startLoop()
+    this.pushHud(true)
+  }
+
+  /** 曲速跃迁巡航：伴随超空间星轨流光在核心星域间切换 */
+  triggerWarpJump(): void {
+    this.entryWarp = null
+    this.tourActive = false
+    this.followDeck = false
+    this.warpIntensity = 1.0
+    const cycle: CosmicScaleId[] = ['earth-moon', 'sun', 'outer-solar', 'milky-way']
+    const cur = getNearestPortal(this.S).id
+    const idx = cycle.indexOf(cur)
+    const nextId = cycle[(idx + 1) % cycle.length]
+    const nextPortal = COSMIC_PORTALS.find((p) => p.id === nextId)
+    if (nextPortal) {
+      this.targetS = nextPortal.s
+      this.targetPitch = nextPortal.pitch
+      this.targetYaw = nextPortal.yaw
+    }
+    this.startLoop()
+    this.pushHud(true)
+  }
+
+  /** 双击星体直抵特写 / 双击深空触发曲速拉近或跃迁 */
+  onDoubleClick(clientX: number, clientY: number): string {
+    const rect = this.canvas.getBoundingClientRect()
+    const mx = clientX - rect.left
+    const my = clientY - rect.top
+    this.ripples.push({ x: mx, y: my, startMs: performance.now(), color: '#38bdf8' })
+    for (let i = this.clickableHits.length - 1; i >= 0; i--) {
+      const hit = this.clickableHits[i]
+      if (Math.hypot(mx - hit.x, my - hit.y) <= hit.r) {
+        this.warpIntensity = 0.85
+        this.selectBody(hit.key, true)
+        return hit.key
+      }
+    }
+    this.warpIntensity = 0.92
+    if (this.S <= 0.65) {
+      this.setScale(3.85, true)
+    } else {
+      this.setScale(Math.max(0.25, this.S - 1.15), true)
+    }
+    return 'warp'
   }
 
   toggleTour(dir: 1 | -1): void {
@@ -463,6 +552,11 @@ export class CosmicRenderer {
     const rect = this.canvas.getBoundingClientRect()
     const mx = clientX - rect.left
     const my = clientY - rect.top
+    if (this.showCarrier && this.carrier.hitTest(mx, my)) {
+      this.selectedBody = 'carrier'
+      this.pushHud(true)
+      return 'carrier'
+    }
     for (let i = this.clickableHits.length - 1; i >= 0; i--) {
       const hit = this.clickableHits[i]
       if (Math.hypot(mx - hit.x, my - hit.y) <= hit.r) {
@@ -492,6 +586,8 @@ export class CosmicRenderer {
       tourDir: this.tourDir,
       showOrbits: this.showOrbits,
       showLabels: this.showLabels,
+      showCarrier: this.showCarrier,
+      hasWaypoint: this.carrier.hasWaypoint(),
       timeSpeed: this.timeSpeed,
       followDeck: this.followDeck,
       entryWarpActive: Boolean(this.entryWarp)
@@ -568,9 +664,10 @@ export class CosmicRenderer {
         }
       } else {
         this.S += (this.targetS - this.S) * 0.11
-        if (this.tourActive) {
+        if (this.tourActive && this.timeSpeed > 0) {
           const slowZone = COSMIC_PORTALS.some((p) => Math.abs(p.s - this.targetS) < 0.24)
-          const step = (slowZone ? 0.005 : 0.0115) * this.tourDir
+          const tourMul = Math.max(0.75, this.timeSpeed)
+          const step = (slowZone ? 0.0052 : 0.0115) * tourMul * this.tourDir
           this.targetS = clampScale(this.targetS + step)
           if (this.tourDir < 0 && this.targetS <= 0.455) {
             this.tourActive = false
@@ -581,10 +678,14 @@ export class CosmicRenderer {
           }
         }
       }
-      if (!this.drag) this.targetYaw += this.tourActive ? 0.0042 : this.interactive ? 0.0012 : 0.0005
+      if (!this.drag) {
+        const yawSpd = this.timeSpeed === 0 ? 0 : Math.min(2.2, 0.55 + this.timeSpeed * 0.45)
+        this.targetYaw += (this.tourActive ? 0.0042 : this.interactive ? 0.0012 : 0.0005) * yawSpd
+      }
       this.yaw += (this.targetYaw - this.yaw) * 0.12
       this.pitch += (this.targetPitch - this.pitch) * 0.12
       this.timeSec += (this.interactive ? 0.022 : 0.032) * this.timeSpeed
+      this.warpIntensity = Math.max(0, this.warpIntensity * 0.93 - 0.004)
     }
 
     this.clickableHits = []
@@ -676,49 +777,44 @@ export class CosmicRenderer {
       ctx.globalAlpha = wEarth
       const zoomF = Math.pow(3.1, 0.45 - this.S)
       const sc = baseScale * zoomF
-      const earthR = Math.max(2, Math.min(W * 0.32, 74 * zoomF))
+      const earthR = Math.max(2, Math.min(usableW * 0.34, 92 * zoomF))
 
       if (drawOrbits) {
-        this.drawOrbit3D(0.46, 0.88, sc, isHolo ? 'rgba(125,211,252,0.45)' : 'rgba(56,211,159,0.42)', [3, 3])
-        this.drawOrbit3D(0.92, 0.04, sc, 'rgba(76,201,240,0.26)', [5, 5])
+        this.drawOrbit3D(0.54, 0.88, sc, isHolo ? 'rgba(125,211,252,0.45)' : 'rgba(56,211,159,0.42)', [3, 3])
+        this.drawOrbit3D(0.98, 0.04, sc, 'rgba(76,201,240,0.26)', [5, 5])
         this.drawOrbit3D(2.15, 0.09, sc, isHolo ? 'rgba(186,230,253,0.48)' : 'rgba(245,183,76,0.45)')
       }
 
       const mAng = this.timeSec * 0.42 + 0.8
       const mPos = p3(2.15 * Math.cos(mAng), 0.19 * Math.sin(mAng), 2.15 * Math.sin(mAng), sc)
       const ePos = p3(0, 0, 0, sc)
-      const moonR = Math.max(2.5, earthR * 0.27)
+      const moonR = Math.max(3, earthR * 0.29)
 
       const drawMoon = (): void => {
+        const mr = moonR * mPos.f
         if (isHolo) {
-          this.drawHoloSphere(mPos.x, mPos.y, moonR * mPos.f, '#bae6fd')
-        } else {
-          this.drawLitSphere(mPos.x, mPos.y, moonR * mPos.f, '#e3e6ee', '#7d8392')
-          if (moonR > 8) {
-            ctx.fillStyle = 'rgba(55,60,72,0.34)'
-            ctx.beginPath()
-            ctx.arc(mPos.x - moonR * 0.25, mPos.y - moonR * 0.12, moonR * 0.17, 0, Math.PI * 2)
-            ctx.fill()
-            ctx.beginPath()
-            ctx.arc(mPos.x + moonR * 0.22, mPos.y + moonR * 0.24, moonR * 0.13, 0, Math.PI * 2)
-            ctx.fill()
-          }
+          this.drawHoloSphere(mPos.x, mPos.y, mr, '#bae6fd')
+        } else if (!drawPhotorealPlanet(ctx, 'moon', mPos.x, mPos.y, mr, this.timeSec * 0.14 + this.yaw * 0.35, 0.11)) {
+          this.drawLitSphere(mPos.x, mPos.y, mr, '#e3e6ee', '#7d8392')
         }
         if (drawLabels) {
           ctx.fillStyle = isHolo ? '#bae6fd' : '#f5b74c'
           ctx.font = 'bold 12px "Microsoft YaHei"'
           ctx.textAlign = 'center'
-          ctx.fillText('🌙 月球 (38.4万 km)', mPos.x, mPos.y - moonR * mPos.f - 10)
+          ctx.fillText('🌙 月球 (38.4万 km)', mPos.x, mPos.y - mr - 10)
         }
-        this.clickableHits.push({ key: 'moon', x: mPos.x, y: mPos.y, r: Math.max(18, moonR * 1.4) })
+        this.clickableHits.push({ key: 'moon', x: mPos.x, y: mPos.y, r: Math.max(18, mr * 1.35) })
       }
 
       const drawEarth = (): void => {
-        if (isHolo) this.drawHoloSphere(ePos.x, ePos.y, earthR, '#38bdf8')
-        else this.drawEarthDetailed(ePos.x, ePos.y, earthR, this.timeSec * 0.35)
+        if (isHolo) {
+          this.drawHoloSphere(ePos.x, ePos.y, earthR, '#38bdf8')
+        } else if (!drawPhotorealPlanet(ctx, 'earth', ePos.x, ePos.y, earthR, this.timeSec * 0.26 + this.yaw * 0.72, 0.408)) {
+          this.drawLitSphere(ePos.x, ePos.y, earthR, '#3aa3ff', '#1353a8')
+        }
 
         const issA = this.timeSec * 1.8
-        const issP = p3(0.46 * Math.cos(issA), 0.36 * Math.sin(issA), 0.46 * Math.sin(issA), sc)
+        const issP = p3(0.54 * Math.cos(issA), 0.41 * Math.sin(issA), 0.54 * Math.sin(issA), sc)
         if (issP.z > -0.2 || earthR < 40) {
           ctx.fillStyle = '#38d39f'
           ctx.beginPath()
@@ -735,7 +831,7 @@ export class CosmicRenderer {
           ctx.fillStyle = '#4cc9f0'
           ctx.font = 'bold 12.5px "Microsoft YaHei"'
           ctx.textAlign = 'center'
-          ctx.fillText('🌍 地球 (直径 12,742 km)', ePos.x, ePos.y + earthR + 18)
+          ctx.fillText('🌍 地球 (直径 12,742 km)', ePos.x, ePos.y + earthR + 20)
         }
         this.clickableHits.push({ key: 'earth', x: ePos.x, y: ePos.y, r: Math.max(24, earthR) })
       }
@@ -1036,10 +1132,107 @@ export class CosmicRenderer {
       this.clickableHits.push({ key: 'milkyway', x: coreP.x, y: coreP.y, r: 32 })
       ctx.restore()
     }
+
+    // LAYER 5: 深空流星雨 + 曲速星轨流光 + 「星桥号」深空航空母舰（CVN-01）+ 战术波纹
+    if (this.interactive && !staticOnly) {
+      // 偶发深空流星（柔和科幻氛围，最多 2 颗同时划过）
+      if (!isHolo && now - this.lastMeteorMs > 4200 && this.meteors.length < 2) {
+        this.lastMeteorMs = now
+        const sx = usableW * (0.12 + Math.random() * 0.72)
+        const sy = H * (0.06 + Math.random() * 0.34)
+        const ang = 0.42 + Math.random() * 0.35
+        const spd = 7 + Math.random() * 4.5
+        this.meteors.push({ x: sx, y: sy, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd, life: 0, maxLife: 32 })
+      }
+      for (let i = this.meteors.length - 1; i >= 0; i--) {
+        const m = this.meteors[i]
+        m.x += m.vx
+        m.y += m.vy
+        m.life += 1
+        const alpha = Math.sin((m.life / m.maxLife) * Math.PI) * 0.72
+        if (alpha > 0.02) {
+          const mg = ctx.createLinearGradient(m.x, m.y, m.x - m.vx * 7, m.y - m.vy * 7)
+          mg.addColorStop(0, `rgba(224, 242, 254, ${alpha.toFixed(2)})`)
+          mg.addColorStop(0.4, `rgba(56, 189, 248, ${(alpha * 0.5).toFixed(2)})`)
+          mg.addColorStop(1, 'rgba(0, 0, 0, 0)')
+          ctx.strokeStyle = mg
+          ctx.lineWidth = 1.6
+          ctx.beginPath()
+          ctx.moveTo(m.x, m.y)
+          ctx.lineTo(m.x - m.vx * 7, m.y - m.vy * 7)
+          ctx.stroke()
+        }
+        if (m.life >= m.maxLife) this.meteors.splice(i, 1)
+      }
+
+      // 曲速星轨径向光束（跃迁降落 / 双击曲速 / 曲速巡航时爆发）
+      const activeWarp = this.entryWarp ? 0.58 : this.warpIntensity
+      if (activeWarp > 0.03) {
+        ctx.save()
+        const cx = usableW * 0.5
+        const cy = H * 0.48
+        for (let i = 0; i < 64; i++) {
+          const st = this.bank.bg[(i * 9) % this.bank.bg.length]
+          const ang = Math.atan2(st.y, st.x)
+          const r0 = (0.14 + st.z * 0.52) * Math.min(usableW, H) * 0.85
+          const len = (24 + st.z * 85) * activeWarp
+          const x0 = cx + Math.cos(ang) * r0
+          const y0 = cy + Math.sin(ang) * r0
+          const x1 = cx + Math.cos(ang) * (r0 + len)
+          const y1 = cy + Math.sin(ang) * (r0 + len)
+          ctx.strokeStyle =
+            i % 4 === 0
+              ? `rgba(253, 224, 71, ${(activeWarp * 0.42).toFixed(2)})`
+              : `rgba(125, 211, 252, ${(activeWarp * 0.55).toFixed(2)})`
+          ctx.lineWidth = 0.9 + st.z * 1.1
+          ctx.beginPath()
+          ctx.moveTo(x0, y0)
+          ctx.lineTo(x1, y1)
+          ctx.stroke()
+        }
+        ctx.restore()
+      }
+    }
+
+    // 「星桥号」深空航空母舰 + 6 架 AI 护航舰载机编队
+    if (this.interactive && this.showCarrier) {
+      const hit = this.carrier.updateAndDraw(ctx, {
+        usableW,
+        H,
+        now,
+        timeSec: this.timeSec,
+        speedMul: this.timeSpeed,
+        scaleS: this.S,
+        showLabels: drawLabels,
+        isHolo,
+        onlineSlots: this.onlineSlots,
+        selected: this.selectedBody === 'carrier'
+      })
+      this.clickableHits.push({ key: 'carrier', x: hit.x, y: hit.y, r: hit.r })
+    }
+
+    // 右键航点 / 双击曲速全息扩散冲击波环
+    for (let i = this.ripples.length - 1; i >= 0; i--) {
+      const rp = this.ripples[i]
+      const age = (now - rp.startMs) / 680
+      if (age >= 1) {
+        this.ripples.splice(i, 1)
+        continue
+      }
+      ctx.save()
+      ctx.globalAlpha = (1 - age) * 0.78
+      ctx.strokeStyle = rp.color
+      ctx.lineWidth = 2 * (1 - age * 0.6)
+      ctx.beginPath()
+      ctx.arc(rp.x, rp.y, 10 + age * 58, 0, Math.PI * 2)
+      ctx.stroke()
+      ctx.restore()
+    }
   }
 
   private drawOrbit3D(radius: number, inc: number, scalePx: number, color: string, dash?: number[]): void {
     const ctx = this.ctx
+    const usableW = Math.max(320, this.W - (this.interactive ? this.rightInset : 0))
     ctx.save()
     ctx.strokeStyle = color
     ctx.lineWidth = 1
@@ -1055,7 +1248,7 @@ export class CosmicRenderer {
         scalePx,
         this.yaw,
         this.pitch,
-        this.W,
+        usableW,
         this.H
       )
       if (i === 0) ctx.moveTo(p.x, p.y)
@@ -1101,93 +1294,31 @@ export class CosmicRenderer {
     ctx.fill()
   }
 
-  private drawEarthDetailed(px: number, py: number, r: number, rot: number): void {
-    if (r < 1.2) return
-    const ctx = this.ctx
-    const atm = ctx.createRadialGradient(px, py, r * 0.85, px, py, r * 1.38)
-    atm.addColorStop(0, 'rgba(76,201,240,0.48)')
-    atm.addColorStop(0.55, 'rgba(56,145,255,0.16)')
-    atm.addColorStop(1, 'rgba(0,0,0,0)')
-    ctx.fillStyle = atm
-    ctx.beginPath()
-    ctx.arc(px, py, r * 1.38, 0, Math.PI * 2)
-    ctx.fill()
-
-    ctx.save()
-    ctx.beginPath()
-    ctx.arc(px, py, r, 0, Math.PI * 2)
-    ctx.clip()
-
-    const ocean = ctx.createRadialGradient(px - r * 0.35, py - r * 0.28, r * 0.1, px, py, r * 1.1)
-    ocean.addColorStop(0, '#3aa3ff')
-    ocean.addColorStop(0.6, '#1353a8')
-    ocean.addColorStop(1, '#06193a')
-    ctx.fillStyle = ocean
-    ctx.fillRect(px - r, py - r, r * 2, r * 2)
-
-    if (r > 8) {
-      const blobs = [
-        { lon: 0.3, lat: 0.32, rx: 0.42, ry: 0.25, c: '#2d9e64' },
-        { lon: 0.22, lat: -0.12, rx: 0.22, ry: 0.28, c: '#c9a75c' },
-        { lon: 2.4, lat: 0.25, rx: 0.26, ry: 0.26, c: '#339d69' },
-        { lon: 2.85, lat: -0.32, rx: 0.17, ry: 0.24, c: '#2f8c59' },
-        { lon: 1.15, lat: -0.42, rx: 0.16, ry: 0.12, c: '#c48a52' }
-      ]
-      for (const b of blobs) {
-        const ang = b.lon + rot
-        const sx = Math.sin(ang)
-        const cz = Math.cos(ang)
-        if (cz > -0.25) {
-          const cx = px + sx * r * 0.82 * Math.cos(b.lat)
-          const cy = py - Math.sin(b.lat) * r * 0.85
-          ctx.fillStyle = b.c
-          ctx.globalAlpha = Math.min(0.92, cz + 0.35)
-          ctx.beginPath()
-          ctx.ellipse(cx, cy, r * b.rx * Math.max(0.25, Math.abs(cz)), r * b.ry, 0.15, 0, Math.PI * 2)
-          ctx.fill()
-        }
-      }
-      ctx.globalAlpha = 1
-      ctx.fillStyle = 'rgba(235,248,255,0.84)'
-      ctx.beginPath()
-      ctx.ellipse(px, py - r * 0.92, r * 0.55, r * 0.16, 0, 0, Math.PI * 2)
-      ctx.fill()
-      ctx.beginPath()
-      ctx.ellipse(px, py + r * 0.93, r * 0.48, r * 0.14, 0, 0, Math.PI * 2)
-      ctx.fill()
-
-      ctx.strokeStyle = 'rgba(255,255,255,0.32)'
-      ctx.lineWidth = Math.max(1.1, r * 0.048)
-      for (let k = -2; k <= 2; k++) {
-        const offset = ((rot * 1.3 + k * 1.1) % (Math.PI * 2)) - Math.PI
-        ctx.beginPath()
-        ctx.arc(px + offset * r * 0.22, py + k * r * 0.28, r * 0.42, 0.2, 1.3)
-        ctx.stroke()
-      }
-    }
-
-    const sh = ctx.createRadialGradient(px - r * 0.42, py - r * 0.32, r * 0.2, px + r * 0.15, py + r * 0.1, r * 1.15)
-    sh.addColorStop(0, 'rgba(255,255,255,0.08)')
-    sh.addColorStop(0.58, 'rgba(0,0,0,0)')
-    sh.addColorStop(0.84, 'rgba(3,9,24,0.62)')
-    sh.addColorStop(1, 'rgba(1,4,12,0.92)')
-    ctx.fillStyle = sh
-    ctx.fillRect(px - r, py - r, r * 2, r * 2)
-    ctx.restore()
-  }
-
   private drawSunDetailed(px: number, py: number, r: number, t: number): void {
     if (r < 1.2) return
     const ctx = this.ctx
-    const gOuter = ctx.createRadialGradient(px, py, r * 0.5, px, py, r * 3.6)
+    const gOuter = ctx.createRadialGradient(px, py, r * 0.5, px, py, r * 3.8)
     gOuter.addColorStop(0, 'rgba(255,245,190,0.95)')
-    gOuter.addColorStop(0.25, 'rgba(255,180,60,0.5)')
-    gOuter.addColorStop(0.55, 'rgba(255,105,30,0.16)')
+    gOuter.addColorStop(0.24, 'rgba(255,180,60,0.52)')
+    gOuter.addColorStop(0.54, 'rgba(255,105,30,0.16)')
     gOuter.addColorStop(1, 'rgba(0,0,0,0)')
     ctx.fillStyle = gOuter
     ctx.beginPath()
-    ctx.arc(px, py, r * 3.6, 0, Math.PI * 2)
+    ctx.arc(px, py, r * 3.8, 0, Math.PI * 2)
     ctx.fill()
+
+    // 克制电影级水平变宽光学眩光（Anamorphic Lens Flare）
+    if (r > 12) {
+      const flareW = Math.min(this.W * 0.42, r * 7.2)
+      const fg = ctx.createLinearGradient(px - flareW, py, px + flareW, py)
+      fg.addColorStop(0, 'rgba(56, 189, 248, 0)')
+      fg.addColorStop(0.32, 'rgba(186, 230, 253, 0.14)')
+      fg.addColorStop(0.5, 'rgba(255, 245, 200, 0.48)')
+      fg.addColorStop(0.68, 'rgba(186, 230, 253, 0.14)')
+      fg.addColorStop(1, 'rgba(56, 189, 248, 0)')
+      ctx.fillStyle = fg
+      ctx.fillRect(px - flareW, py - Math.max(1.2, r * 0.055), flareW * 2, Math.max(2.4, r * 0.11))
+    }
 
     const core = ctx.createRadialGradient(px - r * 0.2, py - r * 0.2, r * 0.1, px, py, r)
     core.addColorStop(0, '#ffffff')
@@ -1201,12 +1332,18 @@ export class CosmicRenderer {
 
     if (r > 22) {
       ctx.save()
-      ctx.strokeStyle = 'rgba(255,160,60,0.45)'
+      ctx.strokeStyle = 'rgba(255,160,60,0.48)'
       ctx.lineWidth = Math.max(1.4, r * 0.032)
-      for (let k = 0; k < 5; k++) {
-        const a = k * 1.25 + t * 0.22
+      for (let k = 0; k < 6; k++) {
+        const a = k * 1.05 + t * 0.22
         ctx.beginPath()
-        ctx.arc(px + Math.cos(a) * r * 0.98, py + Math.sin(a) * r * 0.98, r * 0.17 * (0.7 + 0.3 * Math.sin(t * 1.8 + k)), a - 1.1, a + 1.1)
+        ctx.arc(
+          px + Math.cos(a) * r * 0.98,
+          py + Math.sin(a) * r * 0.98,
+          r * 0.17 * (0.7 + 0.3 * Math.sin(t * 1.8 + k)),
+          a - 1.1,
+          a + 1.1
+        )
         ctx.stroke()
       }
       ctx.restore()
@@ -1215,49 +1352,47 @@ export class CosmicRenderer {
 
   private drawPlanetBody(p: PlanetDef, px: number, py: number, r: number, t: number): void {
     if (r < 0.8) return
-    if (p.key === 'earth') {
-      this.drawEarthDetailed(px, py, r, t * 0.45)
-      return
-    }
     const ctx = this.ctx
     if (p.rings && r > 2.5) {
       ctx.save()
       ctx.translate(px, py)
       ctx.rotate(-0.36)
-      ctx.strokeStyle = 'rgba(225,200,152,0.58)'
-      ctx.lineWidth = Math.max(1.4, r * 0.32)
+      // 后半段多层土星光环（A 环 / 卡西尼缝 / B 环 / C 环）
+      ctx.strokeStyle = 'rgba(205, 184, 142, 0.50)'
+      ctx.lineWidth = Math.max(1.2, r * 0.18)
       ctx.beginPath()
-      ctx.ellipse(0, 0, r * 2.15, r * 0.62, 0, Math.PI, Math.PI * 2)
+      ctx.ellipse(0, 0, r * 2.28, r * 0.65, 0, Math.PI, Math.PI * 2)
+      ctx.stroke()
+
+      ctx.strokeStyle = 'rgba(240, 220, 178, 0.68)'
+      ctx.lineWidth = Math.max(1.2, r * 0.24)
+      ctx.beginPath()
+      ctx.ellipse(0, 0, r * 1.84, r * 0.52, 0, Math.PI, Math.PI * 2)
+      ctx.stroke()
+
+      // 行星本体投射在后环右半侧的深暗阴影
+      ctx.strokeStyle = 'rgba(3, 7, 18, 0.72)'
+      ctx.lineWidth = Math.max(1.6, r * 0.44)
+      ctx.beginPath()
+      ctx.ellipse(0, 0, r * 2.02, r * 0.58, 0, Math.PI * 1.68, Math.PI * 1.98)
       ctx.stroke()
       ctx.restore()
     }
 
-    this.drawLitSphere(px, py, r, p.col, p.col2)
-
-    if (p.banded && r > 6) {
-      ctx.save()
-      ctx.beginPath()
-      ctx.arc(px, py, r, 0, Math.PI * 2)
-      ctx.clip()
-      ;[-0.55, -0.28, 0.02, 0.32, 0.58].forEach((b, idx) => {
-        ctx.fillStyle = idx % 2 === 0 ? 'rgba(165,92,48,0.42)' : 'rgba(255,235,205,0.28)'
-        ctx.fillRect(px - r, py + b * r, r * 2, r * 0.18)
-      })
-      ctx.fillStyle = 'rgba(218,78,42,0.75)'
-      ctx.beginPath()
-      ctx.ellipse(px + Math.sin(t * 0.7) * r * 0.45, py + r * 0.26, r * 0.26, r * 0.15, 0, 0, Math.PI * 2)
-      ctx.fill()
-      ctx.restore()
+    const tilt = p.key === 'earth' ? 0.408 : p.key === 'saturn' ? -0.36 : p.key === 'uranus' ? 1.38 : 0.08
+    const rot = t * (p.key === 'jupiter' ? 0.62 : p.key === 'earth' ? 0.42 : 0.30) + p.phase
+    if (!drawPhotorealPlanet(ctx, p.key as TexturedPlanetKey, px, py, r, rot, tilt)) {
+      this.drawLitSphere(px, py, r, p.col, p.col2)
     }
 
     if (p.urRing && r > 4) {
       ctx.save()
       ctx.translate(px, py)
       ctx.rotate(1.38)
-      ctx.strokeStyle = 'rgba(155,235,245,0.4)'
+      ctx.strokeStyle = 'rgba(155,235,245,0.42)'
       ctx.lineWidth = 1.2
       ctx.beginPath()
-      ctx.ellipse(0, 0, r * 1.7, r * 0.42, 0, 0, Math.PI * 2)
+      ctx.ellipse(0, 0, r * 1.72, r * 0.42, 0, 0, Math.PI * 2)
       ctx.stroke()
       ctx.restore()
     }
@@ -1266,10 +1401,17 @@ export class CosmicRenderer {
       ctx.save()
       ctx.translate(px, py)
       ctx.rotate(-0.36)
-      ctx.strokeStyle = 'rgba(238,215,168,0.78)'
-      ctx.lineWidth = Math.max(1.4, r * 0.32)
+      // 前半段多层土星光环
+      ctx.strokeStyle = 'rgba(218, 198, 155, 0.70)'
+      ctx.lineWidth = Math.max(1.2, r * 0.18)
       ctx.beginPath()
-      ctx.ellipse(0, 0, r * 2.15, r * 0.62, 0, 0, Math.PI)
+      ctx.ellipse(0, 0, r * 2.28, r * 0.65, 0, 0, Math.PI)
+      ctx.stroke()
+
+      ctx.strokeStyle = 'rgba(248, 232, 194, 0.86)'
+      ctx.lineWidth = Math.max(1.2, r * 0.24)
+      ctx.beginPath()
+      ctx.ellipse(0, 0, r * 1.84, r * 0.52, 0, 0, Math.PI)
       ctx.stroke()
       ctx.restore()
     }

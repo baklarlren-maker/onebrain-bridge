@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  COSMIC_BODIES,
   COSMIC_MAX_S,
   COSMIC_MIN_S,
   COSMIC_PORTALS,
+  COSMIC_SPEED_STEPS,
   DECK_COSMIC_TARGETS,
   THEME_OBSERVATORY_DEFAULT,
   clampScale,
@@ -56,5 +58,12 @@ describe('cosmicData（6 级深空宇宙尺度与 3D 透视投影纯函数）', 
     expect(Number.isFinite(pt.y)).toBe(true)
     expect(Number.isFinite(pt.f)).toBe(true)
     expect(pt.f).toBeGreaterThan(0)
+  })
+
+  it('v4.5 完整 1×~5× 倍速档位与星桥号航母 CVN-01 百科条目就绪', () => {
+    expect([...COSMIC_SPEED_STEPS]).toEqual([0, 1, 2, 3, 4, 5])
+    expect(COSMIC_BODIES.carrier).toBeDefined()
+    expect(COSMIC_BODIES.carrier.name).toContain('航空母舰')
+    expect(COSMIC_BODIES.carrier.kv.length).toBeGreaterThanOrEqual(4)
   })
 })

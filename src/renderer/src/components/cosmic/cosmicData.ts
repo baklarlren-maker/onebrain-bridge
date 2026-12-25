@@ -11,6 +11,8 @@ export type CosmicScaleId =
 
 export const COSMIC_MIN_S = 0
 export const COSMIC_MAX_S = 6.0
+export const COSMIC_SPEED_STEPS = [0, 1, 2, 3, 4, 5] as const
+export type CosmicSpeedStep = (typeof COSMIC_SPEED_STEPS)[number]
 
 export interface CosmicPortalDef {
   id: CosmicScaleId
@@ -290,6 +292,20 @@ export const COSMIC_BODIES: Record<string, CosmicBodyInfo> = {
       ['银河年', '约 2.3 亿年']
     ],
     aha: '上一次太阳系转到今天这个银河位置时，地球上正值三叠纪——恐龙刚刚诞生。'
+  },
+  carrier: {
+    key: 'carrier',
+    name: '星桥号 · 深空航空母舰 (CVN-01)',
+    type: '星际旗舰航母 · AI 舰队指挥中枢',
+    sTarget: 0.45,
+    desc: '搭载斜角双跑道电磁弹射甲板、相控阵深空雷达舰岛与三联离子主引擎，统领反重力、豆包、Gemini、Obsidian、GitHub、妙记 6 架 AI 护航舰载机巡弋全尺度宇宙。',
+    kv: [
+      ['旗舰舷号', 'CVN-01 StarBridge'],
+      ['护航编队', '6 架 AI 舰载机'],
+      ['战术导航', '右键星海指派航点'],
+      ['推进引擎', '离子巡航 / 曲速突进']
+    ],
+    aha: '右键点击星海任意位置即可为星桥号设定发光战术航点，点击「⚡ 弹射」可令 6 架 AI 舰载机从斜角甲板依次呼啸齐飞！'
   }
 }
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react'
 import type { DeckId, EffectiveCompanion, FxTier, ThemeId } from '@shared/types'
 import { useBridgeStore } from '../store/useBridgeStore'
+import { playSfx } from '../sound'
 import { CosmicRenderer } from './cosmic/cosmicEngine'
 
 let activeRenderer: CosmicRenderer | null = null
@@ -39,6 +40,8 @@ export const StarfieldBg: React.FC<Props> = ({
   const rendererRef = useRef<CosmicRenderer | null>(null)
   const entryPlayedRef = useRef(false)
   const setCosmicHud = useBridgeStore((s) => s.setCosmicHud)
+  const dock = useBridgeStore((s) => s.state?.dock)
+  const sound = useBridgeStore((s) => s.state?.sound ?? true)
   const sidebarW = useBridgeStore((s) => s.state?.layout.regions.sidebarProjects?.w ?? s.state?.layout.regions.sidebarRail?.w ?? 0)
 
   useEffect(() => {
@@ -97,7 +100,17 @@ export const StarfieldBg: React.FC<Props> = ({
     rendererRef.current.applyDeckTarget(deck)
   }, [deck, booted])
 
-  // 仅在深空观景/待命态且无模态弹窗遮挡时，为画布开启滚轮缩放与 360° 拖拽交互
+  // 同步在线工具清单至「星桥号」航母 6 架护航舰载机编队
+  useEffect(() => {
+    const r = rendererRef.current
+    if (!r || !dock) return
+    const online = Object.entries(dock)
+      .filter(([, st]) => st && st.status !== 'missing')
+      .map(([sid]) => sid)
+    r.setOnlineSlots(online)
+  }, [dock])
+
+  // 仅在深空观景/待命态且无模态弹窗遮挡时，为画布开启滚轮缩放、360° 拖拽、右键航点与双击曲速交互
   useEffect(() => {
     const canvas = canvasRef.current
     const r = rendererRef.current
@@ -115,20 +128,34 @@ export const StarfieldBg: React.FC<Props> = ({
       r.onPointerMove(e.clientX, e.clientY)
     }
     const onUp = (e: PointerEvent): void => {
-      r.onPointerUp(e.clientX, e.clientY)
+      const hit = r.onPointerUp(e.clientX, e.clientY)
+      if (hit) playSfx('click', sound)
+    }
+    const onContextMenu = (e: MouseEvent): void => {
+      e.preventDefault()
+      r.setCarrierWaypoint(e.clientX, e.clientY)
+      playSfx('beam', sound)
+    }
+    const onDblClick = (e: MouseEvent): void => {
+      r.onDoubleClick(e.clientX, e.clientY)
+      playSfx('warp', sound)
     }
 
     canvas.addEventListener('wheel', onWheel, { passive: false })
     canvas.addEventListener('pointerdown', onDown)
+    canvas.addEventListener('contextmenu', onContextMenu)
+    canvas.addEventListener('dblclick', onDblClick)
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
     return () => {
       canvas.removeEventListener('wheel', onWheel)
       canvas.removeEventListener('pointerdown', onDown)
+      canvas.removeEventListener('contextmenu', onContextMenu)
+      canvas.removeEventListener('dblclick', onDblClick)
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
     }
-  }, [observatoryMode, modalOpen])
+  }, [observatoryMode, modalOpen, sound])
 
   return (
     <canvas

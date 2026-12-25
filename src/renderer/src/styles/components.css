@@ -1885,7 +1885,7 @@
 .cosmic-beacon-deck {
   position: absolute;
   left: 50%;
-  bottom: 92px;
+  bottom: 108px;
   transform: translateX(-50%);
   width: min(92%, 780px);
   display: flex;
@@ -1999,6 +1999,46 @@
   align-items: center;
   gap: 4px;
   flex-wrap: wrap;
+}
+
+.cosmic-speed-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 3px;
+  border-radius: 5px;
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  background: rgba(8, 19, 42, 0.72);
+}
+
+.cosmic-speed-group .mini-btn {
+  min-width: 24px;
+  padding: 2px 5px;
+  text-align: center;
+  font-family: var(--font-mono);
+}
+
+.cosmic-gesture-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 10px;
+  color: rgba(148, 184, 226, 0.82);
+  padding-top: 2px;
+  border-top: 1px solid rgba(56, 189, 248, 0.14);
+}
+
+.cosmic-carrier-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.cosmic-carrier-actions .mini-btn {
+  flex: 1;
+  padding: 5px 6px;
+  text-align: center;
 }
 
 /* 附件 3 / 4 / 5：各智能体框顶栏内嵌专属 Git 同步滚动提醒 */
