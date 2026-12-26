@@ -12,5 +12,6 @@ Thumbs.db
 config.local.*.json
 config.local.json
 .starbridge-state/
+.obsidian/
 scripts/open-feishu-minutes.ps1
 OneBrainBridge/

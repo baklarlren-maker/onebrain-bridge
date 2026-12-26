@@ -222,5 +222,36 @@ describe('computeLayout（网格计算与零重叠校验）', () => {
       1536,
       912
     )
+    // 4K@150% (2560×1392 / 2560×1440 DIP) 1+2 全景满血融合校验：
+    // 12 格同屏总览下，反重力、豆包、Gemini、飞书妙记、Obsidian 五大核心原生窗净可用空间全部直达 1:1 原生满血底线！
+    for (const H of [1392, 1440]) {
+      const pano2560 = computeLayout({
+        width: 2560,
+        height: H,
+        mode: 'panorama',
+        role: 'single',
+        deck: 1,
+        preset: 'default',
+        focus: null
+      })
+      expect(Object.keys(pano2560.slots)).toHaveLength(12)
+      expect(pano2560.slots.command!.w - 2).toBeGreaterThanOrEqual(512)
+      expect(pano2560.slots.command!.h - 27).toBeGreaterThanOrEqual(407)
+      expect(pano2560.slots.doubao!.w - 2).toBeGreaterThanOrEqual(613)
+      expect(pano2560.slots.doubao!.h - 27).toBeGreaterThanOrEqual(467)
+      expect(pano2560.slots.gemini!.w - 2).toBeGreaterThanOrEqual(387)
+      expect(pano2560.slots.gemini!.h - 27).toBeGreaterThanOrEqual(491)
+      expect(pano2560.slots.feishuMinutes!.w - 2).toBeGreaterThanOrEqual(513)
+      expect(pano2560.slots.feishuMinutes!.h - 27).toBeGreaterThanOrEqual(407)
+      expect(pano2560.slots.obsidian!.w - 2).toBeGreaterThanOrEqual(540)
+      expect(pano2560.slots.obsidian!.h - 27).toBeGreaterThanOrEqual(240)
+      assertNonOverlappingWithin(
+        [...Object.values(pano2560.slots), ...Object.values(pano2560.regions)].filter(
+          (x): x is Rect => Boolean(x)
+        ),
+        2560,
+        H
+      )
+    }
   })
 })

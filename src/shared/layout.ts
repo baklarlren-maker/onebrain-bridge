@@ -198,15 +198,15 @@ export function computeLayout(input: LayoutInput): LayoutResult {
     stage = r(stageX, body.y, stageW, body.h)
     regions.sidebarRail = r(W - railW, body.y, railW, body.h)
   } else {
-    const commandFrac = mode === 'panorama' ? 0.26 : mode === 'dual' ? 0.4 : 0.34
+    const commandFrac = mode === 'panorama' ? 0.235 : mode === 'dual' ? 0.4 : 0.34
     const sideW =
       mode === 'dual'
         ? 0
         : collapsed
           ? 18
           : mode === 'panorama'
-            ? Math.min(360, Math.max(260, W * 0.12))
-            : Math.min(238, Math.max(204, W * 0.145))
+            ? Math.min(340, Math.max(256, Math.round(W * 0.106)))
+            : Math.min(238, Math.max(204, Math.round(W * 0.145)))
     const rawCmdW = Math.round(body.w * commandFrac)
     const commandW = W >= 1200 ? Math.max(512, rawCmdW) : rawCmdW
     command = r(body.x, body.y, commandW, body.h)
@@ -297,20 +297,20 @@ export function computeLayout(input: LayoutInput): LayoutResult {
       Object.assign(slots, layoutStageSlots(stage, stageIds))
     }
   } else {
-    // 全景平铺：台式大屏全部 12 格一屏可见
-    const [r1, r2, r3] = splitRows(stage, [0.4, 0.35, 0.25])
-    const [doubao, gemini, ag2, wiki, ghHome] = splitCols(r1, [1.25, 1, 0.9, 1, 0.9])
-    const [minutes, obs, ghd] = splitCols(r2, [0.34, 0.31, 0.35])
-    const [x, trend, radar] = splitCols(r3, [0.25, 0.25, 0.5])
+    // 全景满血融合平铺（4K@150% 2560 DIP / 4K 原生）：12 格同屏总览且五大核心原生窗全部直达 1:1 满血底线
+    const [r1, r2, r3] = splitRows(stage, [0.42, 0.345, 0.235])
+    const [doubao, gemini, wiki, ag2] = splitCols(r1, [0.375, 0.24, 0.2, 0.185])
+    const [minutes, obs, ghd] = splitCols(r2, [0.32, 0.335, 0.345])
+    const [ghHome, x, trend, radar] = splitCols(r3, [0.22, 0.22, 0.25, 0.31])
     Object.assign(slots, {
       doubao,
       gemini,
-      antigravity2: ag2,
       feishuWiki: wiki,
-      githubHome: ghHome,
+      antigravity2: ag2,
       feishuMinutes: minutes,
       obsidian: obs,
       githubDesktop: ghd,
+      githubHome: ghHome,
       xList: x,
       trending: trend,
       radar

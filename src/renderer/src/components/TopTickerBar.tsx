@@ -26,6 +26,7 @@ export const TopTickerBar: React.FC<Props> = React.memo(({ rect }) => {
   const mode = useBridgeStore((s) => s.state?.mode ?? 'deck')
   const deck = useBridgeStore((s) => s.state?.deck ?? 1)
   const preset = useBridgeStore((s) => s.state?.preset ?? 'default')
+  const focus = useBridgeStore((s) => s.state?.focus ?? null)
   const intel = useBridgeStore((s) => s.state?.intel)
   const sound = useBridgeStore((s) => s.state?.sound ?? true)
   const sidebarCollapsed = useBridgeStore((s) => s.state?.sidebarCollapsed ?? false)
@@ -53,8 +54,46 @@ export const TopTickerBar: React.FC<Props> = React.memo(({ rect }) => {
       <div className="brand-chip">
         <span className="brand-mark">✦</span>
         <span>星桥 ONE-BRAIN BRIDGE</span>
-        <span className="mode-pill">{observatoryMode ? '深空观景' : MODE_LABELS[mode]}</span>
+        {observatoryMode ? (
+          <span className="mode-pill">深空观景</span>
+        ) : (
+          <button
+            type="button"
+            className="mode-pill mode-switch-btn no-drag"
+            title={
+              mode === 'panorama'
+                ? '当前：12格全景满血融合态｜点击 0ms 切换至「舰桥 + 四甲板」宽窗流'
+                : '当前：舰桥 + 四甲板宽窗流｜点击 0ms 切换至「12格全景满血舰桥」'
+            }
+            onClick={() => {
+              playSfx('click', sound)
+              const nextMode = mode === 'panorama' ? 'deck' : 'panorama'
+              void window.starbridge.setModeOverride(nextMode)
+              flashToast(
+                nextMode === 'panorama'
+                  ? '⊞ 已切换至 12 格全景满血融合舰桥'
+                  : '◫ 已切换至四甲板 1:1 宽窗聚焦舰桥'
+              )
+            }}
+          >
+            {mode === 'panorama' ? '⊞ 全景12格 ⇄ 甲板' : mode === 'deck' ? '◫ 宽窗甲板 ⇄ 全景' : MODE_LABELS[mode]}
+          </button>
+        )}
       </div>
+
+      {!observatoryMode && mode === 'panorama' && focus !== null && (
+        <button
+          type="button"
+          className="hud-btn active no-drag"
+          title="退出当前单格放大聚焦，回到 12 格全景总览 (Esc / Ctrl+Alt+End)"
+          onClick={() => {
+            playSfx('click', sound)
+            void window.starbridge.toggleFocus(null)
+          }}
+        >
+          ↩ 回12格全景
+        </button>
+      )}
 
       {mode === 'deck' && (
         <nav className="deck-tabs no-drag" aria-label="星桥四块甲板">

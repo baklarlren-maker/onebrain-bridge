@@ -22,9 +22,9 @@ try {
   $absReport = if ([IO.Path]::IsPathRooted($OutReport)) { $OutReport } else { Join-Path $root $OutReport }
   if (Test-Path $absReport) { Remove-Item $absReport -Force }
 
-  $argsList = @($entry, "--smoke", "--smoke-out", $absReport)
+  $argsList = @("`"$entry`"", "--smoke", "--smoke-out", "`"$absReport`"")
   if (-not $LaunchAll) { $argsList += "--no-launch" }
-  if ($ShotPath) { $argsList += @("--smoke-shot", $ShotPath) }
+  if ($ShotPath) { $argsList += @("--smoke-shot", "`"$ShotPath`"") }
 
   Write-Host "启动星桥冒烟验证（LaunchAll=$LaunchAll）..."
   $proc = Start-Process -FilePath $electron -ArgumentList $argsList -PassThru

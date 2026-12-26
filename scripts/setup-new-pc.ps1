@@ -17,11 +17,46 @@ $exampleCfgPath = Join-Path $root "config.example.json"
 Write-Host "=== 星桥 · OneBrain Bridge 新电脑/台式机自适应初始化 ($machine) ===" -ForegroundColor Cyan
 Write-Host "工作区路径: $root"
 
+function Resolve-RealAppExe([string]$PathHint) {
+  if ([string]::IsNullOrWhiteSpace($PathHint)) { return $null }
+  $expanded = [Environment]::ExpandEnvironmentVariables($PathHint)
+  if (-not (Test-Path $expanded)) { return $null }
+  # Squirrel 安装器快捷方式通常指向 Update.exe，需解包为同目录真实主程序（如 GitHubDesktop.exe）
+  if ($expanded -match '[\\/]Update\.exe$') {
+    $dir = Split-Path -Parent $expanded
+    $direct = Get-ChildItem -Path $dir -Filter "*.exe" -File -ErrorAction SilentlyContinue |
+      Where-Object { $_.Name -notin @("Update.exe", "squirrel.exe") } |
+      Select-Object -First 1
+    if ($direct) { return $direct.FullName }
+    $appSub = Get-ChildItem -Path $dir -Filter "app-*" -Directory -ErrorAction SilentlyContinue |
+      Sort-Object Name -Descending |
+      Select-Object -First 1
+    if ($appSub) {
+      $subExe = Get-ChildItem -Path $appSub.FullName -Filter "*.exe" -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notin @("Update.exe", "squirrel.exe") } |
+        Select-Object -First 1
+      if ($subExe) { return $subExe.FullName }
+    }
+    return $null
+  }
+  return $expanded
+}
+
+function Expand-SoftwareRoots([string[]]$RelativePatterns) {
+  $driveRoots = @("C:\Program Files", "D:\Program Files", "D:\Software", "E:\Software", "F:\Software")
+  $out = New-Object System.Collections.Generic.List[string]
+  foreach ($dr in $driveRoots) {
+    foreach ($rel in $RelativePatterns) {
+      $out.Add((Join-Path $dr $rel))
+    }
+  }
+  return $out.ToArray()
+}
+
 function Find-AppExe([string[]]$CandidatePaths, [string[]]$ShortcutKeywords) {
   foreach ($raw in $CandidatePaths) {
-    if ([string]::IsNullOrWhiteSpace($raw)) { continue }
-    $expanded = [Environment]::ExpandEnvironmentVariables($raw)
-    if (Test-Path $expanded) { return $expanded }
+    $resolved = Resolve-RealAppExe $raw
+    if ($resolved) { return $resolved }
   }
   # 从开始菜单与桌面快捷方式反查真实安装路径
   $menuDirs = @(
@@ -34,11 +69,15 @@ function Find-AppExe([string[]]$CandidatePaths, [string[]]$ShortcutKeywords) {
     foreach ($dir in $menuDirs) {
       $lnks = Get-ChildItem -Path $dir -Filter "*.lnk" -Recurse -ErrorAction SilentlyContinue
       foreach ($lnk in $lnks) {
+        if ($lnk.BaseName -match 'Uninstall|卸载') { continue }
         foreach ($kw in $ShortcutKeywords) {
           if ($lnk.BaseName -like "*$kw*") {
             try {
               $tp = $wsh.CreateShortcut($lnk.FullName).TargetPath
-              if ($tp -and ($tp -match '\.exe$') -and (Test-Path $tp)) { return $tp }
+              if ($tp -and ($tp -match '\.exe$')) {
+                $real = Resolve-RealAppExe $tp
+                if ($real) { return $real }
+              }
             } catch {}
           }
         }
@@ -70,56 +109,33 @@ $cfg = Get-Content $sourceCfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
 # 2. 自动探测新电脑上的核心软件真实 .exe 路径
 $probeSpec = @{
   antigravity = @{
-    paths = @(
-      $cfg.apps.antigravity.exe,
-      "%LOCALAPPDATA%\Programs\Antigravity\Antigravity.exe",
-      "C:\Program Files\Antigravity\Antigravity.exe",
-      "D:\Program Files\Antigravity\Antigravity.exe"
-    )
+    paths = @($cfg.apps.antigravity.exe, "%LOCALAPPDATA%\Programs\Antigravity\Antigravity.exe") +
+      (Expand-SoftwareRoots @("Antigravity\Antigravity.exe", "Antigravity\App\Antigravity.exe"))
     kws = @("Antigravity")
   }
   doubao = @{
-    paths = @(
-      $cfg.apps.doubao.exe,
-      "%LOCALAPPDATA%\Doubao\Application\Doubao.exe",
-      "%LOCALAPPDATA%\Programs\Doubao\Doubao.exe",
-      "C:\Program Files\Doubao\Doubao.exe",
-      "D:\Program Files\Doubao\Doubao.exe"
-    )
+    paths = @($cfg.apps.doubao.exe, "%LOCALAPPDATA%\Doubao\Application\Doubao.exe", "%LOCALAPPDATA%\Programs\Doubao\Doubao.exe") +
+      (Expand-SoftwareRoots @("Doubao\Doubao.exe", "Doubao\Application\Doubao.exe"))
     kws = @("豆包", "Doubao")
   }
   gemini = @{
-    paths = @(
-      $cfg.apps.gemini.exe,
-      "C:\Program Files\Google\Chrome\Application\chrome_proxy.exe",
-      "C:\Program Files (x86)\Microsoft\Edge\Application\msedge_proxy.exe"
-    )
+    paths = @($cfg.apps.gemini.exe, "%LOCALAPPDATA%\Google\Gemini\Gemini.exe", "%LOCALAPPDATA%\Programs\Gemini\Gemini.exe") +
+      (Expand-SoftwareRoots @("Gemini\Gemini.exe", "Gemini\App\Gemini.exe"))
     kws = @("Gemini")
   }
   feishu = @{
-    paths = @(
-      $cfg.apps.feishu.exe,
-      "%LOCALAPPDATA%\Feishu\Feishu.exe",
-      "C:\Program Files\Feishu\Feishu.exe",
-      "D:\Program Files\Feishu\Feishu.exe",
-      "%LOCALAPPDATA%\Lark\Lark.exe"
-    )
+    paths = @($cfg.apps.feishu.exe, "%LOCALAPPDATA%\Feishu\Feishu.exe", "%LOCALAPPDATA%\Lark\Lark.exe") +
+      (Expand-SoftwareRoots @("Feishu\Feishu.exe", "飞书\Feishu\Feishu.exe", "飞书\Feishu.exe"))
     kws = @("飞书", "Feishu", "Lark")
   }
   obsidian = @{
-    paths = @(
-      $cfg.apps.obsidian.exe,
-      "%LOCALAPPDATA%\Programs\Obsidian\Obsidian.exe",
-      "C:\Program Files\Obsidian\Obsidian.exe",
-      "D:\Program Files\Obsidian\Obsidian.exe"
-    )
+    paths = @($cfg.apps.obsidian.exe, "%LOCALAPPDATA%\Programs\Obsidian\Obsidian.exe") +
+      (Expand-SoftwareRoots @("Obsidian\Obsidian.exe"))
     kws = @("Obsidian")
   }
   githubDesktop = @{
-    paths = @(
-      $cfg.apps.githubDesktop.exe,
-      "%LOCALAPPDATA%\GitHubDesktop\GitHubDesktop.exe"
-    )
+    paths = @($cfg.apps.githubDesktop.exe, "%LOCALAPPDATA%\GitHubDesktop\GitHubDesktop.exe") +
+      (Expand-SoftwareRoots @("GitHub Desktop\GitHubDesktop\GitHubDesktop.exe", "GitHubDesktop\GitHubDesktop.exe"))
     kws = @("GitHub Desktop", "GitHubDesktop")
   }
 }
@@ -139,35 +155,77 @@ foreach ($key in @("antigravity", "doubao", "gemini", "feishu", "obsidian", "git
   }
 }
 
-$clashFound = Find-AppExe @(
-  $cfg.vpn.exe,
-  "C:\Program Files\Clash Verge\clash-verge.exe",
-  "D:\Program Files\Clash Verge\clash-verge.exe",
-  "%LOCALAPPDATA%\Programs\Clash Verge\clash-verge.exe"
-) @("Clash Verge")
-if ($clashFound) {
-  $cfg.vpn.exe = $clashFound
-  Write-Host "  [OK] Clash Verge -> $clashFound" -ForegroundColor Green
+$vpnCandidates = @($cfg.vpn.exe, "%LOCALAPPDATA%\Programs\Clash Verge\clash-verge.exe", "%LOCALAPPDATA%\Programs\Clash Verge\Clash Verge.exe") +
+  (Expand-SoftwareRoots @(
+    "Clash Verge\clash-verge.exe",
+    "Clash Verge\Clash Verge.exe",
+    "VPN\Clash Verge\Clash Verge.exe",
+    "VPN\Clash Party\Clash Party.exe",
+    "VPN\farmer\farmer.exe"
+  ))
+$vpnFound = Find-AppExe $vpnCandidates @("Clash Verge", "Clash Party", "FlClash", "farmer")
+if ($vpnFound) {
+  $cfg.vpn.exe = $vpnFound
+  Write-Host "  [OK] VPN Client -> $vpnFound" -ForegroundColor Green
+}
+
+function Remap-MigratedPath([string]$RawPath) {
+  if ([string]::IsNullOrWhiteSpace($RawPath) -or $RawPath -eq ".") { return $RawPath }
+  $exp = [Environment]::ExpandEnvironmentVariables($RawPath)
+  if (Test-Path $exp) { return $exp }
+  $leaf = Split-Path -Leaf $exp
+  $candidate1 = Join-Path $parentWorkspace $leaf
+  $parentDir = Split-Path -Parent $exp
+  $parentLeaf = if ($parentDir) { Split-Path -Leaf $parentDir } else { "" }
+  $candidate2 = if ($parentLeaf) { Join-Path (Join-Path $parentWorkspace $parentLeaf) $leaf } else { "" }
+  if ($leaf -eq (Split-Path -Leaf $root)) { return "." }
+  if (Test-Path $candidate1) { return $candidate1 }
+  if ($candidate2 -and (Test-Path $candidate2)) { return $candidate2 }
+  return $null
 }
 
 # 自动修正随父级工作文件夹一起迁移的兄弟 Git 仓库路径
 if ($cfg.repos) {
   foreach ($repo in $cfg.repos) {
     if ($repo.path -eq ".") { continue }
-    $exp = [Environment]::ExpandEnvironmentVariables($repo.path)
-    if (-not (Test-Path $exp)) {
-      $leaf = Split-Path -Leaf $exp
-      $candidate1 = Join-Path $parentWorkspace $leaf
-      $parentLeaf = Split-Path -Leaf (Split-Path -Parent $exp)
-      $candidate2 = if ($parentLeaf) { Join-Path (Join-Path $parentWorkspace $parentLeaf) $leaf } else { "" }
-      if ($leaf -eq (Split-Path -Leaf $root)) {
-        $repo.path = "."
-      } elseif (Test-Path $candidate1) {
-        $repo.path = $candidate1
-      } elseif ($candidate2 -and (Test-Path $candidate2)) {
-        $repo.path = $candidate2
+    $mapped = Remap-MigratedPath $repo.path
+    if ($mapped) { $repo.path = $mapped }
+  }
+}
+
+# 自动修正 Obsidian Vaults 路径并融合本机 obsidian.json 已注册主库
+if ($cfg.apps.obsidian) {
+  $vaultList = New-Object System.Collections.Generic.List[string]
+  $seenVaults = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+
+  $obsJsonPath = Join-Path $env:APPDATA "obsidian\obsidian.json"
+  if (Test-Path $obsJsonPath) {
+    try {
+      $obsMeta = Get-Content $obsJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+      if ($obsMeta.vaults) {
+        $props = $obsMeta.vaults.PSObject.Properties | Sort-Object { if ($_.Value.open) { 0 } else { 1 } }
+        foreach ($p in $props) {
+          $vp = $p.Value.path
+          if ($vp -and (Test-Path $vp) -and $seenVaults.Add($vp)) {
+            $vaultList.Add($vp)
+          }
+        }
+      }
+    } catch {}
+  }
+
+  if ($cfg.apps.obsidian.vaults) {
+    foreach ($oldV in $cfg.apps.obsidian.vaults) {
+      $mappedV = Remap-MigratedPath $oldV
+      if ($mappedV -and (Test-Path $mappedV) -and $seenVaults.Add($mappedV)) {
+        $vaultList.Add($mappedV)
       }
     }
+  }
+
+  if ($vaultList.Count -gt 0) {
+    $cfg.apps.obsidian.vaults = $vaultList.ToArray()
+    Write-Host "  [OK] Obsidian Vaults -> 已自动对齐 $($vaultList.Count) 个本机知识库" -ForegroundColor Green
   }
 }
 
@@ -202,7 +260,7 @@ try {
   }
 
   if (-not $SkipBuild) {
-    Write-Host "  -> 执行类型检查、48 项单元回归与生产构建 ..." -ForegroundColor Cyan
+    Write-Host "  -> 执行类型检查、单元回归与生产构建 ..." -ForegroundColor Cyan
     & npm.cmd run typecheck
     if ($LASTEXITCODE -ne 0) { throw "typecheck 失败" }
     & npm.cmd test

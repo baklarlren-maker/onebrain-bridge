@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
@@ -139,12 +139,52 @@ async function isTcpPortOpen(host: string, port: number, timeoutMs = 800): Promi
   })
 }
 
-/** 检测环境/常见本地代理端口（如 7890）是否已有外部代理在线，避免与正在使用的 VPN 冲突 */
+/** 纯函数：解析环境变量或 Windows 注册表 ProxyServer 字符串中的 host:port 端点 */
+export function parseProxyEndpoint(raw: string): { host: string; port: number } | null {
+  const clean = (raw || '').trim()
+  if (!clean) return null
+  const segments = clean.split(';').map((s) => s.trim()).filter(Boolean)
+  const ordered = [
+    ...segments.filter((s) => /^https=/i.test(s)),
+    ...segments.filter((s) => /^http=/i.test(s)),
+    ...segments
+  ]
+  for (const seg of ordered) {
+    const rhs = seg.includes('=') ? seg.slice(seg.indexOf('=') + 1).trim() : seg
+    const stripped = rhs.replace(/^[a-z]+:\/\//i, '').split('/')[0]
+    const m = stripped.match(/^([^:\s]+):(\d{2,5})$/)
+    if (m) {
+      const port = Number(m[2])
+      if (port > 0 && port <= 65535) return { host: m[1], port }
+    }
+  }
+  return null
+}
+
+function readWindowsSystemProxy(): { host: string; port: number } | null {
+  if (process.platform !== 'win32') return null
+  try {
+    const out = execFileSync(
+      'reg.exe',
+      ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'],
+      { encoding: 'utf8', timeout: 1200, windowsHide: true }
+    )
+    const enabled = /ProxyEnable\s+REG_DWORD\s+0x1\b/i.test(out)
+    if (!enabled) return null
+    const serverMatch = out.match(/ProxyServer\s+REG_SZ\s+([^\r\n]+)/i)
+    return serverMatch ? parseProxyEndpoint(serverMatch[1]) : null
+  } catch {
+    return null
+  }
+}
+
+/** 检测环境/Windows 系统代理/常见本地代理端口（如 7890）是否已有外部代理在线，兼容非 Clash 独立代理客户端 */
 async function detectExternalProxy(): Promise<string | null> {
   const candidates: Array<{ host: string; port: number }> = []
-  const envProxy = process.env.HTTPS_PROXY || process.env.HTTP_PROXY || ''
-  const m = envProxy.match(/https?:\/\/([^:/]+):(\d+)/i)
-  if (m) candidates.push({ host: m[1], port: Number(m[2]) })
+  const envParsed = parseProxyEndpoint(process.env.HTTPS_PROXY || process.env.HTTP_PROXY || '')
+  if (envParsed) candidates.push(envParsed)
+  const sysParsed = readWindowsSystemProxy()
+  if (sysParsed) candidates.push(sysParsed)
   candidates.push({ host: '127.0.0.1', port: 7890 })
 
   const seen = new Set<string>()
@@ -157,22 +197,28 @@ async function detectExternalProxy(): Promise<string | null> {
   return null
 }
 
-/** 确保 Clash Verge 运行并自动切换到首选英国节点（UK2 → UK1 优先链） */
+/** 确保代理运行：Clash 系列自动切换到首选英国节点（UK2 → UK1 优先链），独立系统代理客户端自动识别并拉起 */
 export async function connectPreferredVpn(vpn: VpnConfig, forceClash = false): Promise<VpnState> {
   if (!vpn.enabled) {
     return { status: 'unknown', detail: '配置已关闭 VPN 自动连接' }
   }
 
   const auth = readClashControllerConfig(vpn)
+  const hasClashYaml = Boolean(vpn.configDir && fs.existsSync(path.join(vpn.configDir, 'config.yaml')))
+  const isClashExe = /clash|verge|mihomo/i.test(path.basename(vpn.exe || ''))
+  const isStandaloneProxyClient = !hasClashYaml && !isClashExe
+
   let ready = await isControllerReady(auth)
 
-  if (!ready && !forceClash) {
+  if (!ready && (!forceClash || isStandaloneProxyClient)) {
     const ext = await detectExternalProxy()
     if (ext) {
       return {
         status: 'ok',
         node: `系统代理在线 (${ext})`,
-        detail: '检测到已有代理运行，避免冲突未重复拉起 Clash Verge（点击可切换）'
+        detail: isStandaloneProxyClient
+          ? '独立代理客户端本地端口已就绪'
+          : '检测到已有代理运行，避免冲突未重复拉起 Clash Verge（点击可切换）'
       }
     }
   }
@@ -191,13 +237,33 @@ export async function connectPreferredVpn(vpn: VpnConfig, forceClash = false): P
         ready = true
         break
       }
+      if (isStandaloneProxyClient) {
+        const ext = await detectExternalProxy()
+        if (ext) {
+          return {
+            status: 'ok',
+            node: `系统代理在线 (${ext})`,
+            detail: '已拉起独立代理客户端并连通本地代理端口'
+          }
+        }
+      }
     }
   }
 
   if (!ready) {
+    const extFallback = await detectExternalProxy()
+    if (extFallback) {
+      return {
+        status: 'ok',
+        node: `系统代理在线 (${extFallback})`,
+        detail: '本地系统代理端口已在线'
+      }
+    }
     return {
       status: 'fail',
-      detail: `Clash 控制接口 ${auth.controller} 未就绪（请检查 Clash Verge）`
+      detail: isStandaloneProxyClient
+        ? '本地系统代理端口未就绪（请打开代理客户端连接节点）'
+        : `Clash 控制接口 ${auth.controller} 未就绪（请检查 Clash Verge）`
     }
   }
 

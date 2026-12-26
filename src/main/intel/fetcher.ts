@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
@@ -8,6 +8,7 @@ import tls from 'node:tls'
 import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { readJsonSafe, writeJsonAtomic } from '../persistence'
+import { parseProxyEndpoint } from '../vpn/clash'
 import type { IntelBundle, IntelItem, IntelSourceKind, RadarSettings } from '../../shared/types'
 
 const execFileAsync = promisify(execFile)
@@ -192,15 +193,32 @@ export function sanitizeHttpUrl(raw?: string): string | null {
   return null
 }
 
-/** 检测本机活跃 HTTP 代理（环境变量 / 7890 / 7897），结果缓存 15s 避免并发重复探活 */
+function readSystemProxyCandidate(): { host: string; port: number } | null {
+  if (process.platform !== 'win32') return null
+  try {
+    const out = execFileSync(
+      'reg.exe',
+      ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'],
+      { encoding: 'utf8', timeout: 1200, windowsHide: true }
+    )
+    if (!/ProxyEnable\s+REG_DWORD\s+0x1\b/i.test(out)) return null
+    const m = out.match(/ProxyServer\s+REG_SZ\s+([^\r\n]+)/i)
+    return m ? parseProxyEndpoint(m[1]) : null
+  } catch {
+    return null
+  }
+}
+
+/** 检测本机活跃 HTTP 代理（环境变量 / Windows 系统动态代理端口 / 7890 / 7897），结果缓存 15s 避免并发重复探活 */
 async function findLocalProxy(): Promise<{ host: string; port: number } | null> {
   if (cachedProxy && Date.now() - cachedProxy.checkedAt < 15_000) {
     return cachedProxy.value
   }
   const candidates: Array<{ host: string; port: number }> = []
-  const envUrl = process.env.HTTPS_PROXY || process.env.HTTP_PROXY || ''
-  const m = envUrl.match(/https?:\/\/([^:/]+):(\d+)/i)
-  if (m) candidates.push({ host: m[1], port: Number(m[2]) })
+  const envParsed = parseProxyEndpoint(process.env.HTTPS_PROXY || process.env.HTTP_PROXY || '')
+  if (envParsed) candidates.push(envParsed)
+  const sysParsed = readSystemProxyCandidate()
+  if (sysParsed) candidates.push(sysParsed)
   candidates.push({ host: '127.0.0.1', port: 7890 }, { host: '127.0.0.1', port: 7897 })
 
   for (const c of candidates) {
@@ -264,15 +282,24 @@ export async function fetchText(
   if (!proxy) {
     return new Promise((resolve, reject) => {
       let settled = false
+      let hardTimer: NodeJS.Timeout | null = null
+      const clearHard = (): void => {
+        if (hardTimer) {
+          clearTimeout(hardTimer)
+          hardTimer = null
+        }
+      }
       const doneOk = (v: string): void => {
         if (!settled) {
           settled = true
+          clearHard()
           resolve(v)
         }
       }
       const fail = (e: Error): void => {
         if (!settled) {
           settled = true
+          clearHard()
           reject(e)
         }
       }
@@ -288,6 +315,10 @@ export async function fetchText(
         },
         (res) => collectResponse(res, doneOk, fail)
       )
+      hardTimer = setTimeout(() => {
+        req.destroy(new Error('timeout'))
+        fail(new Error('timeout'))
+      }, timeoutMs)
       req.on('timeout', () => req.destroy(new Error('timeout')))
       req.on('error', fail)
       req.end()
@@ -297,15 +328,24 @@ export async function fetchText(
   if (u.protocol === 'http:') {
     return new Promise((resolve, reject) => {
       let settled = false
+      let hardTimer: NodeJS.Timeout | null = null
+      const clearHard = (): void => {
+        if (hardTimer) {
+          clearTimeout(hardTimer)
+          hardTimer = null
+        }
+      }
       const doneOk = (v: string): void => {
         if (!settled) {
           settled = true
+          clearHard()
           resolve(v)
         }
       }
       const fail = (e: Error): void => {
         if (!settled) {
           settled = true
+          clearHard()
           reject(e)
         }
       }
@@ -320,6 +360,10 @@ export async function fetchText(
         },
         (res) => collectResponse(res, doneOk, fail)
       )
+      hardTimer = setTimeout(() => {
+        req.destroy(new Error('timeout'))
+        fail(new Error('timeout'))
+      }, timeoutMs)
       req.on('timeout', () => req.destroy(new Error('timeout')))
       req.on('error', fail)
       req.end()
@@ -330,13 +374,22 @@ export async function fetchText(
     let settled = false
     let rawSock: net.Socket | null = null
     let tlsSock: tls.TLSSocket | null = null
+    let hardTimer: NodeJS.Timeout | null = null
     const cleanup = (): void => {
+      if (hardTimer) {
+        clearTimeout(hardTimer)
+        hardTimer = null
+      }
       if (tlsSock && !tlsSock.destroyed) tlsSock.destroy()
       if (rawSock && !rawSock.destroyed) rawSock.destroy()
     }
     const doneOk = (v: string): void => {
       if (!settled) {
         settled = true
+        if (hardTimer) {
+          clearTimeout(hardTimer)
+          hardTimer = null
+        }
         resolve(v)
       }
     }
@@ -356,6 +409,10 @@ export async function fetchText(
       path: `${u.hostname}:${port}`,
       timeout: timeoutMs
     })
+    hardTimer = setTimeout(() => {
+      connectReq.destroy()
+      fail(new Error('timeout'))
+    }, timeoutMs)
     connectReq.on('connect', (res, socket) => {
       rawSock = socket
       socket.once('error', fail)

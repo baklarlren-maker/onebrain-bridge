@@ -1477,7 +1477,10 @@ async function runBootSequence(): Promise<void> {
     bridgeServer.stop()
     webViews.destroyAll()
     quitting = true
-    setTimeout(() => app.quit(), 300)
+    setTimeout(() => {
+      app.quit()
+      setTimeout(() => app.exit(0), 500)
+    }, 250)
   }
 }
 
@@ -1581,12 +1584,33 @@ if (!gotLock) {
       setFocusTool: (slot) => {
         observatoryMode = false
         hasActivatedDock = true
+        popoutSlot = null
+        if (mode === 'panorama') {
+          preset = 'default'
+          focus = focus === slot ? null : slot
+          emitFx({
+            type: 'teleport',
+            toSlot: slot,
+            label: focus ? `全景宽窗聚焦 → ${SLOT_LABELS[slot]}` : '返回 12 格全景舰桥'
+          })
+          persistPrefs()
+          syncDocking({ force: true })
+          if (focus) {
+            dockEngine.focusSlot(slot)
+            setTimeout(() => {
+              if (booted && !isModalOpen() && !observatoryMode && mode === 'panorama' && focus === slot) {
+                dockEngine.ensureBridgeZOrder()
+                dockEngine.focusSlot(slot)
+              }
+            }, 160)
+          }
+          return
+        }
         activeFocusTool = slot
         deck = 1
         preset = 'default'
         stageViewMode = 'focus'
         focus = null
-        popoutSlot = null
         emitFx({ type: 'teleport', toSlot: slot, label: `切换主阅读 → ${SLOT_LABELS[slot]}` })
         persistPrefs()
         syncDocking({ force: true })
@@ -1667,9 +1691,28 @@ if (!gotLock) {
       setModeOverride: (next) => {
         modeOverride = next
         focus = null
+        popoutSlot = null
         persistPrefs()
-        rebuildShellsForDisplays()
-        syncDocking()
+        const displays = getDisplayDescriptors()
+        const nextMode = pickMode(
+          displays.map((d) => ({ width: d.workArea.w, height: d.workArea.h })),
+          loaded.config.ui.panoramaMinWidth,
+          modeOverride
+        )
+        const needShellRebuild =
+          shells.length === 0 ||
+          (nextMode === 'dual' && displays.length >= 2) !== (shells.length >= 2)
+        mode = nextMode
+        if (needShellRebuild) {
+          rebuildShellsForDisplays()
+        } else {
+          emitFx({
+            type: 'warp',
+            label: nextMode === 'panorama' ? '⊞ 12格全景满血舰桥' : '◫ 四甲板宽窗聚焦舰桥'
+          })
+          recomputeLayouts()
+        }
+        syncDocking({ force: true })
       },
       toggleFocus: (slot) => {
         popoutSlot = null
