@@ -1,6 +1,7 @@
-// Windows user32 / dwmapi / kernel32 绑定（零跨进程 Owner，支持磁吸缓动与精确 Z 序编排）
+// Windows user32 / dwmapi / kernel32 绑定（零跨进程 Owner，支持磁吸缓动、Win11 主题发光边框染色与精确 Z 序编排）
 import path from 'node:path'
 import koffi from 'koffi'
+import type { ThemeId } from '../../shared/types'
 import type { PhysicalRect } from './displays'
 
 export interface NativeWindowInfo {
@@ -87,6 +88,9 @@ const DwmGetWindowAttributeRect = dwmapi.func(
 const DwmGetWindowAttributeInt = dwmapi.func(
   'long __stdcall DwmGetWindowAttribute(uintptr_t hwnd, uint32_t dwAttribute, _Out_ uint32_t *pvAttribute, uint32_t cbAttribute)'
 )
+const DwmSetWindowAttributeInt = dwmapi.func(
+  'long __stdcall DwmSetWindowAttribute(uintptr_t hwnd, uint32_t dwAttribute, const uint32_t *pvAttribute, uint32_t cbAttribute)'
+)
 
 const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 const GWLP_HWNDPARENT = -8
@@ -94,6 +98,11 @@ const GWL_EXSTYLE = -20
 const WS_EX_TOOLWINDOW = 0x00000080
 const DWMWA_EXTENDED_FRAME_BOUNDS = 9
 const DWMWA_CLOAKED = 14
+const DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+const DWMWA_BORDER_COLOR = 34
+const DWMWA_CAPTION_COLOR = 35
+const DWMWA_TEXT_COLOR = 36
+const DWMWA_COLOR_DEFAULT = 0xffffffff
 const VK_LBUTTON = 0x01
 
 const SW_MAXIMIZE = 3
@@ -118,6 +127,13 @@ export function isLeftMouseDown(): boolean {
 
 export function getForegroundHwnd(): number {
   return Number(GetForegroundWindowRaw())
+}
+
+export function getWindowProcessId(hwnd: number): number {
+  if (!hwnd || !IsWindow(hwnd)) return 0
+  const pidArr = [0]
+  GetWindowThreadProcessId(hwnd, pidArr)
+  return pidArr[0] || 0
 }
 
 export function isWindowMaximized(hwnd: number): boolean {
@@ -448,6 +464,7 @@ export function keepWindowBehindShell(hwnd: number, shellHwnd: number): boolean 
 }
 
 const GW_HWNDNEXT = 2
+const GW_HWNDPREV = 3
 
 /** 检查外壳当前是否压在了任意已吸附实窗上方（O(N) 极轻检查，Chrome 在最顶时返回 false 绝不抢焦） */
 export function isShellAboveAny(shellHwnd: number, targetHwnds: number[]): boolean {
@@ -461,6 +478,21 @@ export function isShellAboveAny(shellHwnd: number, targetHwnds: number[]): boole
     cur = Number(GetWindowRaw(cur, GW_HWNDNEXT))
   }
   return false
+}
+
+/** 检查是否有任何应藏于星桥外壳后方的后台源窗（portal / hidden）意外越界浮到了外壳上方 */
+export function findWindowsAboveShell(shellHwnd: number, targetHwnds: number[]): number[] {
+  if (!isWindowValid(shellHwnd) || IsIconic(shellHwnd) || targetHwnds.length === 0) return []
+  const wanted = new Set(targetHwnds.filter((h) => h && h !== shellHwnd && isWindowValid(h) && !IsIconic(h)))
+  if (wanted.size === 0) return []
+  const above: number[] = []
+  let cur = Number(GetWindowRaw(shellHwnd, GW_HWNDPREV))
+  let guard = 0
+  while (cur && guard++ < 220) {
+    if (wanted.has(cur)) above.push(cur)
+    cur = Number(GetWindowRaw(cur, GW_HWNDPREV))
+  }
+  return above
 }
 
 /**
@@ -567,4 +599,55 @@ export function getWindowState(hwnd: number): { rect: PhysicalRect | null; maxim
 export function hwndFromBuffer(buf: Buffer): number {
   if (buf.length >= 8) return Number(buf.readBigUInt64LE(0))
   return buf.readUInt32LE(0)
+}
+
+/** Windows COLORREF 编码：0x00BBGGRR */
+const THEME_DWM_COLORS: Record<ThemeId, { border: number; caption: number; text: number }> = {
+  'deep-space': {
+    border: 0x00f8bd38, // #38bdf8 冰青微光
+    caption: 0x00281408, // #081428 深空暗蓝
+    text: 0x00fff1e2 // #e2f1ff
+  },
+  'cyber-mech': {
+    border: 0x00a0f500, // #00f5a0 荧光量子绿
+    caption: 0x0013150c, // #0c1513 枪铁钛灰黑
+    text: 0x00f2ffe6 // #e6fff2
+  },
+  'mars-outpost': {
+    border: 0x003c92fb, // #fb923c 猛禽尾焰橙
+    caption: 0x000c1122, // #22110c 赤铁矿暗红
+    text: 0x00e6f2ff // #fff2e6
+  }
+}
+
+const appliedHwndThemes = new Map<number, ThemeId>()
+
+/**
+ * 为已吸附的外部 Win32 原生窗口注入 Windows 11 沉浸式深色标题栏与主题色发光边框（0 侵入，脱壳/退出自动还原）。
+ */
+export function applyWindowThemeFrame(hwnd: number, theme: ThemeId): void {
+  if (!isWindowValid(hwnd)) return
+  if (appliedHwndThemes.get(hwnd) === theme) return
+  appliedHwndThemes.set(hwnd, theme)
+  const palette = THEME_DWM_COLORS[theme] ?? THEME_DWM_COLORS['deep-space']
+  try {
+    DwmSetWindowAttributeInt(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, [1], 4)
+    DwmSetWindowAttributeInt(hwnd, DWMWA_BORDER_COLOR, [palette.border], 4)
+    DwmSetWindowAttributeInt(hwnd, DWMWA_CAPTION_COLOR, [palette.caption], 4)
+    DwmSetWindowAttributeInt(hwnd, DWMWA_TEXT_COLOR, [palette.text], 4)
+  } catch {
+    // Windows 10 旧版本不支持 34~36 属性时静默降级
+  }
+}
+
+export function resetWindowThemeFrame(hwnd: number): void {
+  appliedHwndThemes.delete(hwnd)
+  if (!isWindowValid(hwnd)) return
+  try {
+    DwmSetWindowAttributeInt(hwnd, DWMWA_BORDER_COLOR, [DWMWA_COLOR_DEFAULT], 4)
+    DwmSetWindowAttributeInt(hwnd, DWMWA_CAPTION_COLOR, [DWMWA_COLOR_DEFAULT], 4)
+    DwmSetWindowAttributeInt(hwnd, DWMWA_TEXT_COLOR, [DWMWA_COLOR_DEFAULT], 4)
+  } catch {
+    // ignore
+  }
 }

@@ -82,7 +82,7 @@ export const AstronautCursor: React.FC<Props> = ({ theme, tier, companion }) => 
     const particles: Particle[] = []
 
     const accentRgb =
-      theme === 'mars-outpost' ? '251, 146, 60' : theme === 'holo-blueprint' ? '125, 211, 252' : '56, 189, 248'
+      theme === 'mars-outpost' ? '251, 146, 60' : theme === 'cyber-mech' ? '0, 245, 160' : '56, 189, 248'
     const goldRgb = '251, 191, 36'
 
     const startLoop = (): void => {

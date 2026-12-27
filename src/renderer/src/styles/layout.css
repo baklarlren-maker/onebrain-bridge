@@ -66,16 +66,18 @@
 
 .cad-dim-badge {
   position: absolute;
-  right: 6px;
+  left: 50%;
+  right: auto;
   bottom: 4px;
+  transform: translateX(-50%);
   z-index: 4;
   font-family: var(--font-mono);
   font-size: 9px;
   color: var(--accent);
   opacity: 0.72;
   pointer-events: none;
-  background: rgba(5, 20, 48, 0.75);
-  padding: 0 4px;
+  background: var(--panel);
+  padding: 0 5px;
   border: 1px solid var(--border);
 }
 

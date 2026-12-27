@@ -179,7 +179,7 @@ function readWindowsSystemProxy(): { host: string; port: number } | null {
 }
 
 /** 检测环境/Windows 系统代理/常见本地代理端口（如 7890）是否已有外部代理在线，兼容非 Clash 独立代理客户端 */
-async function detectExternalProxy(): Promise<string | null> {
+export async function detectExternalProxy(): Promise<string | null> {
   const candidates: Array<{ host: string; port: number }> = []
   const envParsed = parseProxyEndpoint(process.env.HTTPS_PROXY || process.env.HTTP_PROXY || '')
   if (envParsed) candidates.push(envParsed)
@@ -195,6 +195,94 @@ async function detectExternalProxy(): Promise<string | null> {
     if (await isTcpPortOpen(c.host, c.port)) return key
   }
   return null
+}
+
+/** 通过已检测到的本地系统代理端口实测外网 HTTP 连通往返耗时（兼容独立系统代理 / v2rayN / Clash 等所有 HTTP 代理） */
+export async function probeSystemProxyLatency(
+  testUrl = 'http://cp.cloudflare.com/generate_204',
+  timeoutMs = 4500
+): Promise<{ endpoint: string | null; delay: number | null }> {
+  const ext = await detectExternalProxy()
+  if (!ext) return { endpoint: null, delay: null }
+  const parsed = parseProxyEndpoint(ext)
+  if (!parsed) return { endpoint: ext, delay: null }
+
+  const probeUrl = /^http:\/\//i.test(testUrl) ? testUrl : 'http://cp.cloudflare.com/generate_204'
+  const u = new URL(probeUrl)
+  const t0 = Date.now()
+
+  const delay = await new Promise<number | null>((resolve) => {
+    let settled = false
+    const done = (val: number | null): void => {
+      if (!settled) {
+        settled = true
+        resolve(val)
+      }
+    }
+    const req = http.request(
+      {
+        host: parsed.host,
+        port: parsed.port,
+        path: u.toString(),
+        method: 'GET',
+        headers: { Host: u.host, 'User-Agent': 'OneBrainBridge-Probe/0.4' },
+        timeout: timeoutMs
+      },
+      (res) => {
+        res.resume()
+        const code = res.statusCode ?? 0
+        if (code > 0 && code < 500) {
+          done(Math.max(1, Date.now() - t0))
+        } else {
+          done(null)
+        }
+      }
+    )
+    req.on('timeout', () => {
+      req.destroy()
+      done(null)
+    })
+    req.on('error', () => done(null))
+    req.end()
+  })
+
+  return { endpoint: ext, delay }
+}
+
+/** 一键唤起或置前本机代理客户端窗口（支持已驻留托盘的独立代理客户端 / Clash Verge 单实例唤醒） */
+export async function wakeStandaloneVpnApp(vpn: VpnConfig): Promise<{ ok: boolean; detail: string }> {
+  const exe = (vpn.exe || '').trim()
+  const baseName = exe ? path.basename(exe, path.extname(exe)).toLowerCase() : ''
+
+  if (process.platform === 'win32' && baseName) {
+    try {
+      const win32 = await import('../dock/win32')
+      const wins = win32.enumTopLevelWindows()
+      const hit = wins.find(
+        (w) =>
+          w.processName.toLowerCase() === baseName ||
+          (exe && w.exePath.toLowerCase() === exe.toLowerCase())
+      )
+      if (hit) {
+        win32.focusWindow(hit.hwnd)
+        return { ok: true, detail: `已置前代理客户端窗口：${hit.title || path.basename(exe)}` }
+      }
+    } catch {
+      // 继续走进程唤起兜底
+    }
+  }
+
+  if (exe && fs.existsSync(exe)) {
+    try {
+      const child = spawn(exe, [], { detached: true, stdio: 'ignore', windowsHide: false })
+      child.unref()
+      return { ok: true, detail: `已唤起代理客户端：${path.basename(exe)}` }
+    } catch (err) {
+      return { ok: false, detail: `唤起代理客户端失败：${err instanceof Error ? err.message : String(err)}` }
+    }
+  }
+
+  return { ok: false, detail: '未在本地配置中找到代理客户端可执行文件路径（vpn.exe）' }
 }
 
 /** 确保代理运行：Clash 系列自动切换到首选英国节点（UK2 → UK1 优先链），独立系统代理客户端自动识别并拉起 */
@@ -358,7 +446,7 @@ async function testProxyDelay(
   }
 }
 
-export async function getVpnStatus(vpn: VpnConfig): Promise<VpnState> {
+export async function getVpnStatus(vpn: VpnConfig, withLatency = false): Promise<VpnState> {
   if (!vpn.enabled) return { status: 'unknown', detail: '未启用' }
   const auth = readClashControllerConfig(vpn)
   try {
@@ -370,8 +458,20 @@ export async function getVpnStatus(vpn: VpnConfig): Promise<VpnState> {
     const delay = await testProxyDelay(auth, group.now, vpn.testUrl, 3000)
     return { status: 'ok', node: group.now, delay: delay ?? undefined }
   } catch {
-    const ext = await detectExternalProxy()
-    if (ext) return { status: 'ok', node: `系统代理 (${ext})` }
-    return { status: 'fail', detail: 'Clash 未运行' }
+    if (withLatency) {
+      const probed = await probeSystemProxyLatency(vpn.testUrl, Math.min(4500, vpn.timeoutMs || 4500))
+      if (probed.endpoint) {
+        return {
+          status: 'ok',
+          node: `系统代理 (${probed.endpoint})`,
+          delay: probed.delay ?? undefined,
+          detail: probed.delay ? `实测连通 ${probed.delay}ms` : '本地端口在线（外网测速超时）'
+        }
+      }
+    } else {
+      const ext = await detectExternalProxy()
+      if (ext) return { status: 'ok', node: `系统代理 (${ext})` }
+    }
+    return { status: 'fail', detail: '代理未运行（右键可唤起客户端）' }
   }
 }

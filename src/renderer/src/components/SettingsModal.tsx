@@ -3,6 +3,7 @@ import gsap from 'gsap'
 import {
   COMPANION_LABELS,
   type CompanionStyle,
+  type NativeSlotId,
   type RadarSettings
 } from '@shared/types'
 import { useBridgeStore } from '../store/useBridgeStore'
@@ -20,7 +21,7 @@ const TOPIC_PACKS: Array<{ label: string; keywords: string[] }> = [
 ]
 
 /**
- * 舰桥配置中心（情报雷达关键词/源开关 · X 列表 · 双风格光标伴飞 · 子项目排序与接入 · 零冲突热键一览）
+ * 舰桥配置中心（v4.8：双风格光标伴飞 · 情报雷达 · 全套内嵌网页与妙记 URL · 7 大软件与独立代理路径健康度体检 · 多子项目排序接入）
  */
 export const SettingsModal: React.FC<Props> = ({ onClose, onToast }) => {
   const state = useBridgeStore((s) => s.state)
@@ -34,6 +35,9 @@ export const SettingsModal: React.FC<Props> = ({ onClose, onToast }) => {
       }
   )
   const [kwInput, setKwInput] = useState('')
+  const [feishuWikiUrl, setFeishuWikiUrl] = useState(() => state?.webUrls.feishuWiki || '')
+  const [minutesUrl, setMinutesUrl] = useState(() => state?.webUrls.minutesUrl || '')
+  const [githubHomeUrl, setGithubHomeUrl] = useState(() => state?.webUrls.githubHome || '')
   const [xUrl, setXUrl] = useState(() => state?.webUrls.xList || '')
   const [saving, setSaving] = useState(false)
   const cardRef = useRef<HTMLDivElement | null>(null)
@@ -64,26 +68,31 @@ export const SettingsModal: React.FC<Props> = ({ onClose, onToast }) => {
     setRadar((cur) => ({ ...cur, keywords: [...new Set([...cur.keywords, ...kws])] }))
   }
 
-  const handleSaveRadar = async (): Promise<void> => {
+  const handleSaveAll = async (): Promise<void> => {
     setSaving(true)
     try {
+      await window.starbridge.saveWebUrls({
+        feishuWiki: feishuWikiUrl.trim(),
+        githubHome: githubHomeUrl.trim(),
+        xList: xUrl.trim(),
+        minutesUrl: minutesUrl.trim()
+      })
       await window.starbridge.saveRadarSettings(radar)
-      if (xUrl.trim() !== (state.webUrls.xList || '').trim()) {
-        await window.starbridge.setXListUrl(xUrl.trim())
-      }
-      onToast('雷达与 X 列表配置已保存，正在实时重算置顶情报')
+      onToast('✓ 全套网页 URL 与情报雷达配置已写入本机配置并即时生效')
       onClose()
     } finally {
       setSaving(false)
     }
   }
 
+  const appsHealth = state.appsHealth ?? []
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div ref={cardRef} className="modal-card settings-modal" onClick={(e) => e.stopPropagation()}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
           <strong style={{ color: 'var(--accent)', fontSize: 14 }}>
-            ⚙ 星桥配置中心（伴飞风格 · 情报雷达 · X 列表 · 子项目 · 文件夹）
+            ⚙ 星桥配置中心（全套 URL · 软件路径体检 · 情报雷达 · 多仓库与多 Obsidian 库）
           </strong>
           <button className="hud-btn" onClick={onClose}>
             关闭 (Esc)
@@ -91,9 +100,252 @@ export const SettingsModal: React.FC<Props> = ({ onClose, onToast }) => {
         </div>
 
         <div className="settings-scroll">
-          {/* 1. 双风格伴飞指针与星际交互 */}
+          {/* 1. 本机 7 大协同工具 & 独立代理路径健康度体检 */}
           <section className="settings-section">
-            <div className="settings-title">1. 光标伴飞风格（保留 0ms 原生指针，双风格自由切换）</div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div className="settings-title" style={{ marginBottom: 0 }}>
+                1. 本机协同软件 & 独立代理健康度体检（共 {appsHealth.length} 项 · 已识别 {state.obsidianVaults.length} 个 Obsidian 库）
+              </div>
+              <button
+                className="mini-btn accent"
+                onClick={async () => {
+                  const res = await window.starbridge.probeVpn('probe')
+                  onToast(res.detail)
+                }}
+              >
+                ⚡ 实测代理延迟
+              </button>
+            </div>
+            <div className="health-grid">
+              {appsHealth.map((app) => (
+                <div key={app.id} className="health-card">
+                  <div className="health-meta">
+                    <div className="health-name">
+                      <span className={`led ${app.running ? 'ok' : app.exists ? 'info' : 'warn'}`} />
+                      <span>{app.label}</span>
+                      <span className="beacon-state">{app.detail}</span>
+                    </div>
+                    <div className="health-exe" title={app.exe || '未配置路径'}>
+                      {app.exe || '自动系统代理模式'}
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                    <button
+                      type="button"
+                      className="mini-btn"
+                      title="可视化选择本机 .exe 路径并自动写入本机私密配置"
+                      onClick={async () => {
+                        const res = await window.starbridge.pickAppExeDialog(app.id)
+                        onToast(res.detail)
+                      }}
+                    >
+                      📂 选路径
+                    </button>
+                    {app.slot === 'vpn' ? (
+                      <button
+                        className="mini-btn accent"
+                        title="唤起或置前代理客户端窗口"
+                        onClick={async () => {
+                          const res = await window.starbridge.probeVpn('wake')
+                          onToast(res.detail)
+                        }}
+                      >
+                        唤起
+                      </button>
+                    ) : app.slot ? (
+                      <button
+                        className="mini-btn"
+                        onClick={() => {
+                          if (app.running) {
+                            const targetSlot = app.slot as NativeSlotId
+                            onClose()
+                            setTimeout(() => {
+                              void window.starbridge.focusSlot(targetSlot)
+                            }, 40)
+                          } else {
+                            void window.starbridge.launchSlot(app.slot as NativeSlotId)
+                            onToast(`正在拉起 ${app.label}...`)
+                          }
+                        }}
+                      >
+                        {app.running ? '聚焦' : '启动'}
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* 1B. 本机 RTX 5070 Ti 离线 AI 工具链健康度体检 */}
+          <section className="settings-section">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div className="settings-title" style={{ marginBottom: 0 }}>
+                1B. 本机 RTX 5070 Ti 离线 AI 加速工具链状态（faster-whisper · Docling · Ollama）
+              </div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button
+                  type="button"
+                  className="mini-btn"
+                  onClick={async () => {
+                    const res = await window.starbridge.probeLocalAi()
+                    onToast(
+                      `✓ 体检完成：Whisper=${res.whisperReady ? '就绪' : '未装'} · Docling=${res.doclingReady ? '就绪' : '未装'} · Ollama=${res.ollamaOnline ? `在线(${res.ollamaModels.length}模型)` : '待启'}`
+                    )
+                  }}
+                >
+                  🔄 重新检测
+                </button>
+                <button
+                  type="button"
+                  className="mini-btn accent"
+                  onClick={async () => {
+                    const res = await window.starbridge.startLocalOllama()
+                    onToast(res.detail)
+                  }}
+                >
+                  🚀 启动本地 Ollama
+                </button>
+              </div>
+            </div>
+            <div className="health-grid" style={{ marginTop: 6 }}>
+              <div className="health-card">
+                <div className="health-meta">
+                  <div className="health-name">
+                    <span className={`led ${state.localAiHealth?.whisperReady ? 'ok' : 'warn'}`} />
+                    <span>faster-whisper CUDA 无限语音转写</span>
+                    <span className="beacon-state">
+                      {state.localAiHealth?.whisperReady ? 'CUDA FP16 就绪' : '未探测到'}
+                    </span>
+                  </div>
+                  <div className="health-exe">{state.localAiHealth?.whisperPath || 'whisper-ctranslate2.exe'}</div>
+                </div>
+              </div>
+              <div className="health-card">
+                <div className="health-meta">
+                  <div className="health-name">
+                    <span className={`led ${state.localAiHealth?.doclingReady ? 'ok' : 'warn'}`} />
+                    <span>Docling 2.159 CUDA 论文/PDF 解析</span>
+                    <span className="beacon-state">
+                      {state.localAiHealth?.doclingReady ? 'CUDA 加速就绪' : '未探测到'}
+                    </span>
+                  </div>
+                  <div className="health-exe">{state.localAiHealth?.doclingPath || 'docling.exe'}</div>
+                </div>
+              </div>
+              <div className="health-card">
+                <div className="health-meta">
+                  <div className="health-name">
+                    <span className={`led ${state.localAiHealth?.ffmpegReady ? 'ok' : 'warn'}`} />
+                    <span>FFmpeg 16kHz 音频归一化引擎</span>
+                    <span className="beacon-state">
+                      {state.localAiHealth?.ffmpegReady ? '已安装就绪' : '未探测到'}
+                    </span>
+                  </div>
+                  <div className="health-exe">{state.localAiHealth?.ffmpegPath || 'ffmpeg.exe'}</div>
+                </div>
+              </div>
+              <div className="health-card">
+                <div className="health-meta">
+                  <div className="health-name">
+                    <span
+                      className={`led ${
+                        state.localAiHealth?.ollamaOnline
+                          ? 'ok'
+                          : state.localAiHealth?.ollamaInstalled
+                            ? 'info'
+                            : 'warn'
+                      }`}
+                    />
+                    <span>Ollama 本地大模型 Commit 增强</span>
+                    <span className="beacon-state">
+                      {state.localAiHealth?.ollamaOnline
+                        ? `11434在线 (${state.localAiHealth.ollamaModels.length}模型)`
+                        : state.localAiHealth?.ollamaInstalled
+                          ? '已安装 (0ms离线引擎兜底中)'
+                          : '0ms离线引擎兜底中'}
+                    </span>
+                  </div>
+                  <div className="health-exe">
+                    {state.localAiHealth?.ollamaModels?.length
+                      ? `模型：${state.localAiHealth.ollamaModels.slice(0, 3).join(', ')}`
+                      : state.localAiHealth?.ollamaPath || 'http://127.0.0.1:11434'}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* 2. 全套嵌入式网页与飞书妙记 URL 可视化编辑 */}
+          <section className="settings-section">
+            <div className="settings-title">
+              2. 全套内嵌网页与妙记 URL 配置（独立持久登录会话 · 仅保存在本机私密配置）
+            </div>
+            <div className="settings-url-grid">
+              <span>📘 飞书知识库</span>
+              <input
+                className="hud-input"
+                placeholder="https://你的租户.feishu.cn/wiki"
+                value={feishuWikiUrl}
+                onChange={(e) => setFeishuWikiUrl(e.target.value)}
+              />
+              <button
+                className="mini-btn"
+                disabled={!feishuWikiUrl.trim()}
+                onClick={() => void window.starbridge.openPathExternal(feishuWikiUrl.trim())}
+              >
+                外开 ↗
+              </button>
+
+              <span>🎙 飞书妙记</span>
+              <input
+                className="hud-input"
+                placeholder="https://你的租户.feishu.cn/minutes/home"
+                value={minutesUrl}
+                onChange={(e) => setMinutesUrl(e.target.value)}
+              />
+              <button
+                className="mini-btn"
+                disabled={!minutesUrl.trim()}
+                onClick={() => void window.starbridge.openPathExternal(minutesUrl.trim())}
+              >
+                外开 ↗
+              </button>
+
+              <span>🐙 GitHub 主页</span>
+              <input
+                className="hud-input"
+                placeholder="https://github.com"
+                value={githubHomeUrl}
+                onChange={(e) => setGithubHomeUrl(e.target.value)}
+              />
+              <button
+                className="mini-btn"
+                disabled={!githubHomeUrl.trim()}
+                onClick={() => void window.starbridge.openPathExternal(githubHomeUrl.trim())}
+              >
+                外开 ↗
+              </button>
+
+              <span>𝕏 关注列表</span>
+              <input
+                className="hud-input"
+                placeholder="https://x.com/i/lists/你的列表ID"
+                value={xUrl}
+                onChange={(e) => setXUrl(e.target.value)}
+              />
+              <button
+                className="mini-btn accent"
+                onClick={() => void window.starbridge.openPathExternal('https://x.com/i/lists')}
+              >
+                新建列表 ↗
+              </button>
+            </div>
+          </section>
+
+          {/* 3. 光标伴飞风格 */}
+          <section className="settings-section">
+            <div className="settings-title">3. 光标伴飞风格（保留 0ms 原生指针，双风格自由切换）</div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               {(['auto', 'astronaut', 'mech-bot', 'off'] as CompanionStyle[]).map((style) => (
                 <button
@@ -105,16 +357,11 @@ export const SettingsModal: React.FC<Props> = ({ onClose, onToast }) => {
                 </button>
               ))}
             </div>
-            <div style={{ fontSize: 10.5, color: 'var(--muted)', lineHeight: 1.45 }}>
-              · <b>🧑‍🚀 宇航员（太空步）</b>：关节分体 EVA 舱外航天服 + 金色反光面罩 + 随鼠标移动步态驱动的低重力太空步，搭配深空星轨环状行星背景。<br />
-              · <b>🤖 战术机器人</b>：悬浮侦察机体 + 随光标转向的光学追踪眼 + 双离子推进器，适配全息蓝图与火星基地。<br />
-              · <b>自动模式</b>：深空舰桥启用太空步宇航员，蓝图/火星自动切为战术机器人。
-            </div>
           </section>
 
-          {/* 2. 前沿科技雷达关键词与降噪阈值 */}
+          {/* 4. 前沿科技雷达关键词与降噪阈值 */}
           <section className="settings-section">
-            <div className="settings-title">2. 前沿科技雷达关键词（METR 价值分级呈报）</div>
+            <div className="settings-title">4. 前沿科技雷达关键词（4 路受控并发 + 离线缓存护航）</div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginBottom: 6 }}>
               {TOPIC_PACKS.map((p) => (
                 <button
@@ -140,6 +387,7 @@ export const SettingsModal: React.FC<Props> = ({ onClose, onToast }) => {
             <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
               <input
                 className="hud-input"
+                style={{ flex: 1, minWidth: 0 }}
                 placeholder="输入新的前沿科技关键词，回车添加（如 embodied / robotics / 空间计算）..."
                 value={kwInput}
                 onChange={(e) => setKwInput(e.target.value)}
@@ -152,6 +400,7 @@ export const SettingsModal: React.FC<Props> = ({ onClose, onToast }) => {
               />
               <button
                 className="hud-btn"
+                style={{ flexShrink: 0 }}
                 onClick={() => {
                   if (kwInput.trim()) {
                     addKeyword(kwInput)
@@ -209,30 +458,11 @@ export const SettingsModal: React.FC<Props> = ({ onClose, onToast }) => {
             </div>
           </section>
 
-          {/* 3. X 关注列表 */}
-          <section className="settings-section">
-            <div className="settings-title">3. X 关注列表（独立持久会话 + 悬停暂停滚屏）</div>
-            <div style={{ display: 'flex', gap: 6 }}>
-              <input
-                className="hud-input"
-                placeholder="https://x.com/i/lists/你的列表ID"
-                value={xUrl}
-                onChange={(e) => setXUrl(e.target.value)}
-              />
-              <button
-                className="hud-btn"
-                onClick={() => void window.starbridge.openPathExternal('https://x.com/i/lists')}
-              >
-                去 X 新建列表 ↗
-              </button>
-            </div>
-          </section>
-
-          {/* 4. 子项目顺序与接入 */}
+          {/* 5. 多 GitHub 子项目顺序与接入 */}
           <section className="settings-section">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div className="settings-title" style={{ marginBottom: 0 }}>
-                4. 右侧「项目进度」栏顺序与新子项目接入
+                5. 多 GitHub 仓库顺序与新子项目接入（共 {state.projects.length} 个仓 · 可在各窗口顶栏点 📌 独立绑仓）
               </div>
               <button
                 className="hud-btn primary"
@@ -253,7 +483,7 @@ export const SettingsModal: React.FC<Props> = ({ onClose, onToast }) => {
                     </div>
                     <div style={{ fontSize: 10, color: 'var(--muted)' }}>{p.repoPath}</div>
                   </div>
-                  <div style={{ display: 'flex', gap: 4 }}>
+                  <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
                     <button
                       className="mini-btn"
                       disabled={idx === 0}
@@ -282,23 +512,45 @@ export const SettingsModal: React.FC<Props> = ({ onClose, onToast }) => {
             </div>
           </section>
 
-          {/* 5. 文件夹命名与托盘说明 */}
+          {/* 6. 工作台目录与全局快捷键体检 */}
           <section className="settings-section">
-            <div className="settings-title">5. 工作台目录与系统托盘状态</div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div className="settings-title" style={{ marginBottom: 0 }}>
+                6. 工作台目录、全局零冲突快捷键体检与系统托盘状态
+              </div>
+              <button
+                type="button"
+                className="mini-btn accent"
+                onClick={async () => {
+                  const res = await window.starbridge.rebindShortcuts()
+                  onToast(
+                    res.conflicts.length > 0
+                      ? `⚠ 已重绑 ${res.registered.length} 个热键，存在占用冲突：${res.conflicts.join(', ')}`
+                      : `✓ 全部 ${res.registered.length} 个全局零冲突热键已注册成功`
+                  )
+                }}
+              >
+                ↻ 重新绑定热键
+              </button>
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 6 }}>
+              {(state.shortcutAudit?.registered ?? []).map((hk) => (
+                <span key={hk} className="status-clear-tag">
+                  🟢 {hk}
+                </span>
+              ))}
+              {(state.shortcutAudit?.conflicts ?? []).map((hk) => (
+                <span key={hk} className="kw-chip" style={{ borderColor: 'var(--danger)', color: '#fecaca' }}>
+                  ⚠ 冲突被占：{hk}
+                </span>
+              ))}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginTop: 6 }}>
               <div style={{ fontSize: 11, color: state.folderRenamed ? 'var(--ok)' : 'var(--warn)' }}>
                 {state.folderRenamed
-                  ? `✓ 已完成最终命名：${state.projectRoot}`
-                  : `当前目录：${state.projectRoot}（关闭反重力占用后，双击 scripts\\改名为星桥文件夹.bat 即可更名）`}
+                  ? `✓ 已完成专项目录就位：${state.projectRoot}`
+                  : `当前目录：${state.projectRoot}`}
               </div>
-              {!state.folderRenamed && (
-                <button
-                  className="mini-btn accent"
-                  onClick={() => void window.starbridge.openPathExternal(`${state.projectRoot}\\scripts`)}
-                >
-                  打开脚本目录
-                </button>
-              )}
             </div>
           </section>
         </div>
@@ -307,8 +559,8 @@ export const SettingsModal: React.FC<Props> = ({ onClose, onToast }) => {
           <button className="hud-btn" onClick={onClose}>
             取消
           </button>
-          <button className="hud-btn primary" disabled={saving} onClick={() => void handleSaveRadar()}>
-            {saving ? '保存中...' : '保存并立即重算雷达'}
+          <button className="hud-btn primary" disabled={saving} onClick={() => void handleSaveAll()}>
+            {saving ? '保存中...' : '保存全部配置并刷新'}
           </button>
         </div>
       </div>

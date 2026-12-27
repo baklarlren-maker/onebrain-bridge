@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   detectSensitivePaths,
+  normalizeGitRemoteUrl,
   parsePorcelainV2,
   parsePorcelainV2Files
 } from '../src/main/git/status'
@@ -52,5 +53,12 @@ describe('git/status（git status --porcelain=v2 解析与零泄露护栏）', (
       '.env.local',
       'certs/private.key'
     ])
+  })
+
+  it('normalizeGitRemoteUrl 将 SSH 与 HTTPS git 远端统一转换为可直开网页 URL', () => {
+    expect(normalizeGitRemoteUrl('git@github.com:owner/repo.git')).toBe('https://github.com/owner/repo')
+    expect(normalizeGitRemoteUrl('https://github.com/owner/repo.git\n')).toBe('https://github.com/owner/repo')
+    expect(normalizeGitRemoteUrl('ssh://git@github.com/owner/repo.git')).toBe('https://github.com/owner/repo')
+    expect(normalizeGitRemoteUrl('')).toBeUndefined()
   })
 })

@@ -3,41 +3,80 @@ import { BrowserWindow, ipcMain } from 'electron'
 import {
   FOCUS_TOOL_SLOTS,
   NATIVE_SLOTS,
+  normalizeThemeId,
+  ROW1_SLOTS,
+  ROW3_SLOTS,
   UTIL_SLOTS,
+  type BatchGitPlanItem,
+  type BatchGuidedGitResult,
   type BoardEntry,
   type BoardStatus,
+  type CognitiveArticle,
   type CompanionStyle,
   type DeckId,
+  type DoclingIngestResult,
+  type DoclingPreviewResult,
   type FocusToolSlotId,
   type FxTier,
   type GitRepoActionKind,
   type GitRepoActionResult,
+  type GuidedGitExecResult,
+  type GuidedIngestExecResult,
   type LayoutMode,
+  type LiveBilingualSegment,
+  type LocalAiEngineHealth,
   type NativeSlotId,
+  type ObservatoryWorld,
+  type PlainGitDiagnosis,
+  type PlainIngestDiagnosis,
   type PresetId,
   type RadarSettings,
+  type Row1SlotId,
+  type Row3SlotId,
+  type RowLayoutPref,
   type ShellState,
+  type ShortcutAuditInfo,
   type SlotId,
+  type SmartCommitSuggestion,
   type StageLayoutPref,
   type ThemeId,
+  type TintShieldLevel,
   type UtilLayoutPref,
-  type UtilSlotId
+  type UtilSlotId,
+  type WhisperTranscribeResult,
+  type WorldProgressSave
 } from '../shared/types'
-import type { EmbeddedWebSlot } from './webviews'
+import type { EmbeddedWebSlot, WebNavAction } from './webviews'
 
 const VALID_DECKS = new Set<number>([1, 2, 3, 4])
 const VALID_STAGE_MODES = new Set<string>(['focus', 'tabs', 'split'])
 const VALID_UTIL_MODES = new Set<string>(['tabs', 'split'])
+const VALID_ROW_MODES = new Set<string>(['accordion', 'split'])
+const VALID_ROW1_SLOTS = new Set<string>(ROW1_SLOTS)
 const VALID_UTIL_SLOTS = new Set<string>(UTIL_SLOTS)
+const VALID_ROW3_SLOTS = new Set<string>(ROW3_SLOTS)
 const VALID_FOCUS_TOOLS = new Set<string>(FOCUS_TOOL_SLOTS)
 const VALID_NATIVE_SLOTS = new Set<string>(NATIVE_SLOTS)
 const VALID_ALL_SLOTS = new Set<string>([...NATIVE_SLOTS, 'feishuWiki', 'githubHome', 'xList', 'trending', 'radar'])
 const VALID_PRESETS = new Set<string>(['default', 'focus-code', 'meeting'])
 const VALID_MODES = new Set<string>(['auto', 'deck', 'panorama', 'dual'])
-const VALID_THEMES = new Set<string>(['deep-space', 'holo-blueprint', 'mars-outpost'])
+const VALID_THEMES = new Set<string>(['deep-space', 'cyber-mech', 'holo-blueprint', 'mars-outpost'])
+const VALID_WORLDS = new Set<string>(['cosmos', 'cyber-mech', 'mars-colony'])
+const VALID_TINT_SHIELDS = new Set<string>(['off', 'soft', 'deep'])
 const VALID_FX_TIERS = new Set<string>(['auto', 'high', 'mid', 'low'])
 const VALID_COMPANIONS = new Set<string>(['auto', 'astronaut', 'mech-bot', 'off'])
 const VALID_WEB_SLOTS = new Set<string>(['feishuWiki', 'githubHome', 'xList'])
+const VALID_WEB_NAV_ACTIONS = new Set<string>([
+  'back',
+  'forward',
+  'reload',
+  'home',
+  'zoom-in',
+  'zoom-out',
+  'zoom-reset',
+  'toggle-web',
+  'toggle-tint'
+])
 const VALID_WIN_ACTIONS = new Set<string>(['minimize', 'maximize', 'close', 'quit'])
 const VALID_GIT_ACTIONS = new Set<string>(['fetch', 'pull', 'commit', 'push', 'open-desktop'])
 const VALID_BOARD_STATUS = new Set<string>(['queued', 'pasted', 'running', 'review', 'done'])
@@ -48,10 +87,17 @@ export interface BridgeIpcController {
   setStageSlot: (deck: DeckId, slot: SlotId) => void
   setStageViewMode: (mode: StageLayoutPref) => void
   setFocusTool: (slot: FocusToolSlotId) => void
+  setRow1Slot: (slot: Row1SlotId) => void
+  setRow1ViewMode: (mode: RowLayoutPref) => void
   setUtilSlot: (slot: UtilSlotId) => void
   setUtilViewMode: (mode: UtilLayoutPref) => void
+  setRow3Slot: (slot: Row3SlotId) => void
+  setRow3ViewMode: (mode: RowLayoutPref) => void
   setSidebarCollapsed: (collapsed: boolean) => void
   setObservatoryMode: (open: boolean) => Promise<void>
+  setObservatoryWorld: (world: ObservatoryWorld) => void
+  setTintShield: (level: TintShieldLevel) => void
+  syncExternalDarkTheme: () => { ok: boolean; detail: string; updatedCount: number }
   activateSingleTool: (slot: NativeSlotId) => Promise<{ ok: boolean; error?: string }>
   popoutPortal: (slot: NativeSlotId | null) => Promise<void>
   moveReturnPill: (dx: number, dy: number, persist?: boolean) => void
@@ -79,6 +125,10 @@ export interface BridgeIpcController {
     ensembleId?: string
     kind?: BoardEntry['kind']
   }) => Promise<{ ok: boolean; detail?: string }>
+  dispatchDualAi: (req: {
+    text: string
+    from?: string
+  }) => Promise<{ ok: boolean; detail?: string }>
   postBoardNote: (text: string, to?: string, ensembleId?: string) => void
   advanceBoardStatus: (id: string) => void
   updateBoardStatus: (id: string, status: BoardStatus) => void
@@ -88,9 +138,26 @@ export interface BridgeIpcController {
   dispatchAutoTriage: () => Promise<{ ok: boolean; detail?: string }>
   triggerEnsemble: (ensembleId: string) => Promise<{ ok: boolean; detail?: string }>
   openObsidianVault: (vaultName: string) => Promise<void>
+  openObsidianNote: (vaultName: string, relPath: string) => Promise<void>
+  saveIntelToObsidian: (req: {
+    title: string
+    url: string
+    source: string
+    summary?: string
+    meta?: string
+    score?: number
+    vaultPath: string
+  }) => Promise<{ ok: boolean; notePath?: string; obsidianUri?: string; detail: string }>
   openExternal: (target: string) => Promise<void>
   reloadWebSlot: (slot: EmbeddedWebSlot) => void
+  navWebSlot: (slot: EmbeddedWebSlot, action: WebNavAction) => void
   setXListUrl: (url: string) => void
+  saveWebUrls: (urls: {
+    feishuWiki: string
+    githubHome: string
+    xList: string
+    minutesUrl?: string
+  }) => void
   saveRadarSettings: (next: RadarSettings) => Promise<void>
   moveRepo: (index: number, dir: 'up' | 'down') => Promise<void>
   addRepoDialog: () => Promise<{ added: boolean; name?: string }>
@@ -101,6 +168,7 @@ export interface BridgeIpcController {
   refreshIntel: () => Promise<void>
   refreshProjects: () => Promise<void>
   reconnectVpn: () => Promise<void>
+  probeVpn: (action?: 'probe' | 'wake') => Promise<{ ok: boolean; detail: string; delay?: number }>
   openRepoInDesktop: (repoPath: string) => boolean
   openMinutes: () => Promise<void>
   setTheme: (theme: ThemeId) => void
@@ -112,6 +180,70 @@ export interface BridgeIpcController {
   dismissBoot: () => void
   rerunBoot: () => void
   windowAction: (win: BrowserWindow | null, action: 'minimize' | 'maximize' | 'close' | 'quit') => void
+  probeLocalAi: () => Promise<LocalAiEngineHealth>
+  startLocalOllama: () => Promise<{ ok: boolean; detail: string }>
+  pickAndTranscribeAudio: () => Promise<WhisperTranscribeResult>
+  transcribeMicAudio: (audioBytes: Uint8Array, extHint?: string) => Promise<WhisperTranscribeResult>
+  pickAndIngestDocling: (vaultPath: string) => Promise<DoclingIngestResult>
+  suggestSmartCommit: (repoPath: string) => Promise<SmartCommitSuggestion>
+  setPanoSplitWeights: (patch: {
+    rowWeights?: [number, number, number] | null
+    commandWidthFrac?: number | null
+  }) => void
+  readCustomAvatarModel: (
+    role: 'commander' | 'femaleAi'
+  ) => Promise<{ ok: boolean; fileName?: string; ext?: string; bytes?: Uint8Array }>
+  saveMarsFacilityLevel: (facilityId: string, level: number) => WorldProgressSave
+  pickAppExeDialog: (appId: string) => Promise<{ ok: boolean; exe?: string; detail: string }>
+  rebindShortcuts: () => ShortcutAuditInfo
+  diagnoseGitPlain: (repoPath: string) => Promise<PlainGitDiagnosis>
+  diagnoseAllGitPlain: () => Promise<PlainGitDiagnosis[]>
+  executeGuidedGit: (
+    repoPath: string,
+    optionId: string,
+    customCommitZh?: string
+  ) => Promise<GuidedGitExecResult>
+  executeBatchGuidedGit: (plan: BatchGitPlanItem[]) => Promise<BatchGuidedGitResult>
+  pickDoclingForIngestAdvisor: () => Promise<DoclingPreviewResult>
+  diagnoseIngestPlain: (req: {
+    title: string
+    url: string
+    summary?: string
+    categoryHint?: string
+  }) => PlainIngestDiagnosis
+  executeGuidedIngest: (req: {
+    optionId: string
+    vaultPath?: string
+    title: string
+    url: string
+    source: string
+    markdownBody: string
+    tags?: string[]
+    duplicateNotePath?: string
+    autoGitSync?: boolean
+  }) => Promise<GuidedIngestExecResult>
+  generateCognitiveArticle: (
+    kind: 'weekly-deep' | 'three-day-curiosity'
+  ) => Promise<CognitiveArticle>
+  submitCognitiveReflection: (
+    articleId: string,
+    questionId: string,
+    answer: string
+  ) => Promise<{ ok: boolean; feedbackZh: string; nextDifficulty: number }>
+  askCardQuestion: (req: {
+    cardTitle: string
+    cardContext: string
+    cardUrl: string
+    question: string
+    linkedRepoName?: string
+  }) => Promise<{ ok: boolean; answerZh: string; engine: string }>
+  selectCopilotMirrorFile: (fullPath: string) => boolean
+  translateCopilotText: (text: string) => Promise<LiveBilingualSegment | null>
+  translateCopilotAudioChunk: (
+    audioBytes: Uint8Array,
+    extHint?: string
+  ) => Promise<{ ok: boolean; segment?: LiveBilingualSegment; detail: string }>
+  clearCopilotBilingual: () => void
 }
 
 export function registerBridgeIpc(ctrl: BridgeIpcController): void {
@@ -130,11 +262,23 @@ export function registerBridgeIpc(ctrl: BridgeIpcController): void {
   ipcMain.handle('bridge:set-focus-tool', (_e, slot: unknown) => {
     if (typeof slot === 'string' && VALID_FOCUS_TOOLS.has(slot)) ctrl.setFocusTool(slot as FocusToolSlotId)
   })
+  ipcMain.handle('bridge:set-row1-slot', (_e, slot: unknown) => {
+    if (typeof slot === 'string' && VALID_ROW1_SLOTS.has(slot)) ctrl.setRow1Slot(slot as Row1SlotId)
+  })
+  ipcMain.handle('bridge:set-row1-view-mode', (_e, next: unknown) => {
+    if (typeof next === 'string' && VALID_ROW_MODES.has(next)) ctrl.setRow1ViewMode(next as RowLayoutPref)
+  })
   ipcMain.handle('bridge:set-util-slot', (_e, slot: unknown) => {
     if (typeof slot === 'string' && VALID_UTIL_SLOTS.has(slot)) ctrl.setUtilSlot(slot as UtilSlotId)
   })
   ipcMain.handle('bridge:set-util-view-mode', (_e, next: unknown) => {
     if (typeof next === 'string' && VALID_UTIL_MODES.has(next)) ctrl.setUtilViewMode(next as UtilLayoutPref)
+  })
+  ipcMain.handle('bridge:set-row3-slot', (_e, slot: unknown) => {
+    if (typeof slot === 'string' && VALID_ROW3_SLOTS.has(slot)) ctrl.setRow3Slot(slot as Row3SlotId)
+  })
+  ipcMain.handle('bridge:set-row3-view-mode', (_e, next: unknown) => {
+    if (typeof next === 'string' && VALID_ROW_MODES.has(next)) ctrl.setRow3ViewMode(next as RowLayoutPref)
   })
   ipcMain.handle('bridge:set-sidebar-collapsed', (_e, collapsed: unknown) => {
     if (typeof collapsed === 'boolean') ctrl.setSidebarCollapsed(collapsed)
@@ -143,6 +287,13 @@ export function registerBridgeIpc(ctrl: BridgeIpcController): void {
     if (typeof open === 'boolean') return ctrl.setObservatoryMode(open)
     return undefined
   })
+  ipcMain.handle('bridge:set-observatory-world', (_e, world: unknown) => {
+    if (typeof world === 'string' && VALID_WORLDS.has(world)) ctrl.setObservatoryWorld(world as ObservatoryWorld)
+  })
+  ipcMain.handle('bridge:set-tint-shield', (_e, level: unknown) => {
+    if (typeof level === 'string' && VALID_TINT_SHIELDS.has(level)) ctrl.setTintShield(level as TintShieldLevel)
+  })
+  ipcMain.handle('bridge:sync-external-dark-theme', () => ctrl.syncExternalDarkTheme())
   ipcMain.handle('bridge:activate-single-tool', (_e, slot: unknown) => {
     if (typeof slot === 'string' && VALID_NATIVE_SLOTS.has(slot)) {
       return ctrl.activateSingleTool(slot as NativeSlotId)
@@ -206,6 +357,15 @@ export function registerBridgeIpc(ctrl: BridgeIpcController): void {
     }
     return ctrl.dispatchText(req)
   })
+  ipcMain.handle('bridge:dispatch-dual-ai', (_e, req) => {
+    if (!req || typeof req !== 'object' || typeof req.text !== 'string' || !req.text.trim()) {
+      return { ok: false, detail: '派单文本不能为空' }
+    }
+    return ctrl.dispatchDualAi({
+      text: req.text.trim(),
+      from: typeof req.from === 'string' ? req.from : undefined
+    })
+  })
   ipcMain.handle('bridge:post-board-note', (_e, text: unknown, to?: unknown, ensembleId?: unknown) => {
     if (typeof text === 'string' && text.trim()) {
       ctrl.postBoardNote(
@@ -240,12 +400,46 @@ export function registerBridgeIpc(ctrl: BridgeIpcController): void {
     if (typeof vaultName === 'string' && vaultName.trim()) return ctrl.openObsidianVault(vaultName.trim())
     return undefined
   })
+  ipcMain.handle('bridge:open-obsidian-note', (_e, vaultName: unknown, relPath: unknown) => {
+    if (typeof vaultName === 'string' && vaultName.trim() && typeof relPath === 'string' && relPath.trim()) {
+      return ctrl.openObsidianNote(vaultName.trim(), relPath.trim())
+    }
+    return undefined
+  })
+  ipcMain.handle('bridge:save-intel-obsidian', (_e, req: unknown) => {
+    if (!req || typeof req !== 'object') {
+      return { ok: false, detail: '非法请求参数' }
+    }
+    const r = req as Record<string, unknown>
+    if (typeof r.title !== 'string' || typeof r.url !== 'string' || typeof r.vaultPath !== 'string' || !r.vaultPath.trim()) {
+      return { ok: false, detail: '缺少标题、链接或目标 Obsidian 库路径' }
+    }
+    return ctrl.saveIntelToObsidian({
+      title: r.title.trim().slice(0, 240),
+      url: r.url.trim().slice(0, 600),
+      source: typeof r.source === 'string' ? r.source.slice(0, 48) : 'intel',
+      summary: typeof r.summary === 'string' ? r.summary.slice(0, 1200) : undefined,
+      meta: typeof r.meta === 'string' ? r.meta.slice(0, 180) : undefined,
+      score: typeof r.score === 'number' && Number.isFinite(r.score) ? r.score : undefined,
+      vaultPath: r.vaultPath.trim()
+    })
+  })
   ipcMain.handle('bridge:open-external', (_e, target: unknown) => {
     if (typeof target === 'string') return ctrl.openExternal(target)
     return undefined
   })
   ipcMain.handle('bridge:reload-web-slot', (_e, slot: unknown) => {
     if (typeof slot === 'string' && VALID_WEB_SLOTS.has(slot)) ctrl.reloadWebSlot(slot as EmbeddedWebSlot)
+  })
+  ipcMain.handle('bridge:nav-web-slot', (_e, slot: unknown, action: unknown) => {
+    if (
+      typeof slot === 'string' &&
+      VALID_WEB_SLOTS.has(slot) &&
+      typeof action === 'string' &&
+      VALID_WEB_NAV_ACTIONS.has(action)
+    ) {
+      ctrl.navWebSlot(slot as EmbeddedWebSlot, action as WebNavAction)
+    }
   })
   ipcMain.handle('bridge:set-x-list-url', (_e, url: unknown) => {
     if (typeof url !== 'string') return
@@ -262,6 +456,27 @@ export function registerBridgeIpc(ctrl: BridgeIpcController): void {
     } catch {
       // 严禁写入 javascript:/file:/畸形 URL
     }
+  })
+  ipcMain.handle('bridge:save-web-urls', (_e, raw: unknown) => {
+    if (!raw || typeof raw !== 'object') return
+    const r = raw as Record<string, unknown>
+    const cleanHttp = (v: unknown): string => {
+      if (typeof v !== 'string') return ''
+      const s = v.trim().slice(0, 500)
+      if (!s) return ''
+      try {
+        const u = new URL(s)
+        return u.protocol === 'http:' || u.protocol === 'https:' ? u.toString() : ''
+      } catch {
+        return ''
+      }
+    }
+    ctrl.saveWebUrls({
+      feishuWiki: cleanHttp(r.feishuWiki),
+      githubHome: cleanHttp(r.githubHome),
+      xList: cleanHttp(r.xList),
+      minutesUrl: r.minutesUrl !== undefined ? cleanHttp(r.minutesUrl) : undefined
+    })
   })
   ipcMain.handle('bridge:save-radar-settings', (_e, next: unknown) => {
     if (next && typeof next === 'object') return ctrl.saveRadarSettings(next as RadarSettings)
@@ -294,13 +509,17 @@ export function registerBridgeIpc(ctrl: BridgeIpcController): void {
   ipcMain.handle('bridge:refresh-intel', () => ctrl.refreshIntel())
   ipcMain.handle('bridge:refresh-projects', () => ctrl.refreshProjects())
   ipcMain.handle('bridge:reconnect-vpn', () => ctrl.reconnectVpn())
+  ipcMain.handle('bridge:probe-vpn', (_e, action?: unknown) => {
+    const mode = action === 'wake' ? 'wake' : 'probe'
+    return ctrl.probeVpn(mode)
+  })
   ipcMain.handle('bridge:refresh-git', () => ctrl.refreshProjects())
   ipcMain.handle('bridge:open-repo-desktop', (_e, p: unknown) =>
     typeof p === 'string' ? ctrl.openRepoInDesktop(p) : false
   )
   ipcMain.handle('bridge:open-minutes', () => ctrl.openMinutes())
   ipcMain.handle('bridge:set-theme', (_e, next: unknown) => {
-    if (typeof next === 'string' && VALID_THEMES.has(next)) ctrl.setTheme(next as ThemeId)
+    if (typeof next === 'string' && VALID_THEMES.has(next)) ctrl.setTheme(normalizeThemeId(next))
   })
   ipcMain.handle('bridge:set-fx-tier', (_e, next: unknown) => {
     if (typeof next === 'string' && VALID_FX_TIERS.has(next)) ctrl.setFxTier(next as 'auto' | FxTier)
@@ -320,4 +539,189 @@ export function registerBridgeIpc(ctrl: BridgeIpcController): void {
       ctrl.windowAction(BrowserWindow.fromWebContents(e.sender), action as 'minimize' | 'maximize' | 'close' | 'quit')
     }
   })
+  ipcMain.handle('bridge:probe-local-ai', () => ctrl.probeLocalAi())
+  ipcMain.handle('bridge:start-local-ollama', () => ctrl.startLocalOllama())
+  ipcMain.handle('bridge:pick-transcribe-audio', () => ctrl.pickAndTranscribeAudio())
+  ipcMain.handle('bridge:transcribe-mic-audio', (_e, audioBytes: unknown, extHint?: unknown) => {
+    if (!(audioBytes instanceof Uint8Array)) {
+      return {
+        ok: false,
+        text: '',
+        markdown: '',
+        sourceName: '麦克风录音',
+        engine: 'whisper',
+        detail: '非法音频数据缓冲区'
+      }
+    }
+    return ctrl.transcribeMicAudio(audioBytes, typeof extHint === 'string' ? extHint.slice(0, 12) : '.webm')
+  })
+  ipcMain.handle('bridge:pick-ingest-docling', (_e, vaultPath: unknown) => {
+    if (typeof vaultPath !== 'string' || !vaultPath.trim()) {
+      return { ok: false, title: '', markdownPreview: '', engine: 'docling', detail: '请先选择目标 Obsidian 知识库' }
+    }
+    return ctrl.pickAndIngestDocling(vaultPath.trim())
+  })
+  ipcMain.handle('bridge:suggest-smart-commit', (_e, repoPath: unknown) => {
+    if (typeof repoPath !== 'string' || !repoPath.trim()) {
+      return { ok: false, message: '', engine: 'diff-heuristic', summary: '缺少仓库路径' }
+    }
+    return ctrl.suggestSmartCommit(repoPath.trim())
+  })
+  ipcMain.handle('bridge:set-pano-split-weights', (_e, raw: unknown) => {
+    if (!raw || typeof raw !== 'object') return
+    const r = raw as Record<string, unknown>
+    let rowWeights: [number, number, number] | null | undefined
+    if (r.rowWeights === null) {
+      rowWeights = null
+    } else if (
+      Array.isArray(r.rowWeights) &&
+      r.rowWeights.length === 3 &&
+      r.rowWeights.every((x) => typeof x === 'number' && Number.isFinite(x) && x > 0)
+    ) {
+      rowWeights = [r.rowWeights[0], r.rowWeights[1], r.rowWeights[2]]
+    }
+    let commandWidthFrac: number | null | undefined
+    if (r.commandWidthFrac === null) {
+      commandWidthFrac = null
+    } else if (typeof r.commandWidthFrac === 'number' && Number.isFinite(r.commandWidthFrac)) {
+      commandWidthFrac = Math.max(0.18, Math.min(0.36, r.commandWidthFrac))
+    }
+    ctrl.setPanoSplitWeights({ rowWeights, commandWidthFrac })
+  })
+  ipcMain.handle('bridge:read-custom-avatar-model', (_e, role: unknown) => {
+    if (role !== 'commander' && role !== 'femaleAi') {
+      return { ok: false }
+    }
+    return ctrl.readCustomAvatarModel(role)
+  })
+  ipcMain.handle('bridge:save-mars-facility-level', (_e, facilityId: unknown, level: unknown) => {
+    if (typeof facilityId === 'string' && typeof level === 'number' && Number.isFinite(level)) {
+      return ctrl.saveMarsFacilityLevel(facilityId.slice(0, 40), level)
+    }
+    return undefined
+  })
+  ipcMain.handle('bridge:pick-app-exe-dialog', (_e, appId: unknown) => {
+    if (typeof appId !== 'string' || !/^[a-zA-Z0-9_-]{2,32}$/.test(appId)) {
+      return { ok: false, detail: '非法软件标识' }
+    }
+    return ctrl.pickAppExeDialog(appId)
+  })
+  ipcMain.handle('bridge:rebind-shortcuts', () => ctrl.rebindShortcuts())
+  ipcMain.handle('bridge:diagnose-git-plain', (_e, repoPath: unknown) => {
+    if (typeof repoPath !== 'string' || !repoPath.trim()) {
+      return {
+        repoName: '',
+        repoPath: '',
+        branch: 'main',
+        changesCount: 0,
+        aheadCount: 0,
+        behindCount: 0,
+        coreCount: 0,
+        configCount: 0,
+        categorySummaryZh: '未选择仓库',
+        headlineZh: '未选择仓库',
+        detailExplanationZh: '',
+        riskLevel: 'clean',
+        riskLabelZh: '',
+        blockedFiles: [],
+        changedFilesZh: [],
+        suggestedCommitZh: '',
+        options: []
+      } satisfies PlainGitDiagnosis
+    }
+    return ctrl.diagnoseGitPlain(repoPath.trim())
+  })
+  ipcMain.handle(
+    'bridge:execute-guided-git',
+    (_e, repoPath: unknown, optionId: unknown, customCommitZh?: unknown) => {
+      if (typeof repoPath !== 'string' || typeof optionId !== 'string') {
+        return { ok: false, optionId: '', headlineZh: '参数缺失', stepsLogZh: [] }
+      }
+      return ctrl.executeGuidedGit(
+        repoPath.trim(),
+        optionId.trim().slice(0, 48),
+        typeof customCommitZh === 'string' ? customCommitZh.slice(0, 140) : undefined
+      )
+    }
+  )
+  ipcMain.handle('bridge:diagnose-all-git-plain', () => ctrl.diagnoseAllGitPlain())
+  ipcMain.handle('bridge:execute-batch-guided-git', (_e, rawPlan: unknown) => {
+    const arr = Array.isArray(rawPlan) ? rawPlan.slice(0, 24) : []
+    const plan: BatchGitPlanItem[] = arr
+      .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+      .map((x) => ({
+        repoPath: String(x.repoPath || ''),
+        optionId: String(x.optionId || '').slice(0, 48),
+        customCommitZh: typeof x.customCommitZh === 'string' ? x.customCommitZh.slice(0, 140) : undefined
+      }))
+      .filter((x) => Boolean(x.repoPath && x.optionId))
+    return ctrl.executeBatchGuidedGit(plan)
+  })
+  ipcMain.handle('bridge:pick-docling-for-ingest-advisor', () => ctrl.pickDoclingForIngestAdvisor())
+  ipcMain.handle('bridge:diagnose-ingest-plain', (_e, raw: unknown) => {
+    const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+    return ctrl.diagnoseIngestPlain({
+      title: String(r.title || '').slice(0, 180),
+      url: String(r.url || '').slice(0, 1000),
+      summary: typeof r.summary === 'string' ? r.summary.slice(0, 2000) : undefined,
+      categoryHint: typeof r.categoryHint === 'string' ? r.categoryHint.slice(0, 80) : undefined
+    })
+  })
+  ipcMain.handle('bridge:execute-guided-ingest', (_e, raw: unknown) => {
+    const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+    return ctrl.executeGuidedIngest({
+      optionId: String(r.optionId || 'save-recommended-structured').slice(0, 48),
+      vaultPath: typeof r.vaultPath === 'string' ? r.vaultPath : undefined,
+      title: String(r.title || '星桥知识卡').slice(0, 180),
+      url: String(r.url || '').slice(0, 1000),
+      source: String(r.source || '星桥认知馆').slice(0, 60),
+      markdownBody: String(r.markdownBody || '').slice(0, 50_000),
+      tags: Array.isArray(r.tags) ? r.tags.map((x) => String(x)).slice(0, 8) : undefined,
+      duplicateNotePath: typeof r.duplicateNotePath === 'string' ? r.duplicateNotePath : undefined,
+      autoGitSync: Boolean(r.autoGitSync)
+    })
+  })
+  ipcMain.handle('bridge:generate-cognitive-article', (_e, kind: unknown) => {
+    const safeKind = kind === 'three-day-curiosity' ? 'three-day-curiosity' : 'weekly-deep'
+    return ctrl.generateCognitiveArticle(safeKind)
+  })
+  ipcMain.handle(
+    'bridge:submit-cognitive-reflection',
+    (_e, articleId: unknown, questionId: unknown, answer: unknown) => {
+      if (typeof articleId !== 'string' || typeof questionId !== 'string' || typeof answer !== 'string') {
+        return { ok: false, feedbackZh: '参数不完整', nextDifficulty: 2 }
+      }
+      return ctrl.submitCognitiveReflection(
+        articleId.slice(0, 40),
+        questionId.slice(0, 40),
+        answer.slice(0, 4000)
+      )
+    }
+  )
+  ipcMain.handle('bridge:ask-card-question', (_e, raw: unknown) => {
+    const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+    return ctrl.askCardQuestion({
+      cardTitle: String(r.cardTitle || '').slice(0, 180),
+      cardContext: String(r.cardContext || '').slice(0, 6000),
+      cardUrl: String(r.cardUrl || '').slice(0, 1000),
+      question: String(r.question || '').slice(0, 1000),
+      linkedRepoName: typeof r.linkedRepoName === 'string' ? r.linkedRepoName.slice(0, 80) : undefined
+    })
+  })
+  ipcMain.handle('bridge:select-copilot-mirror-file', (_e, fullPath: unknown) => {
+    if (typeof fullPath !== 'string' || !fullPath.trim()) return false
+    return ctrl.selectCopilotMirrorFile(fullPath.trim())
+  })
+  ipcMain.handle('bridge:translate-copilot-text', (_e, text: unknown) => {
+    if (typeof text !== 'string' || !text.trim()) return null
+    return ctrl.translateCopilotText(text.slice(0, 3000))
+  })
+  ipcMain.handle('bridge:translate-copilot-audio-chunk', (_e, audioBytes: unknown, extHint?: unknown) => {
+    if (!(audioBytes instanceof Uint8Array) || audioBytes.byteLength === 0 || audioBytes.byteLength > 25 * 1024 * 1024) {
+      return { ok: false, detail: '音频分片为空或超限' }
+    }
+    const safeExt = typeof extHint === 'string' && /^\.[a-z0-9]{2,5}$/i.test(extHint) ? extHint : '.webm'
+    return ctrl.translateCopilotAudioChunk(audioBytes, safeExt)
+  })
+  ipcMain.handle('bridge:clear-copilot-bilingual', () => ctrl.clearCopilotBilingual())
 }

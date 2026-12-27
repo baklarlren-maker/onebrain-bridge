@@ -1,5 +1,16 @@
-import React, { useEffect, useRef, useState } from 'react'
-import type { FxEvent, Rect, ShellState, SlotId } from '@shared/types'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  NATIVE_SLOTS,
+  type DockInfo,
+  type FxEvent,
+  type LayoutResult,
+  type NativeSlotId,
+  type Rect,
+  type ShellState,
+  type SlotId,
+  type ThemeId,
+  type TintShieldLevel
+} from '@shared/types'
 
 interface ActiveBeam {
   x1: number
@@ -27,29 +38,61 @@ interface ActivePortal {
   color: string
 }
 
+interface OverlaySyncSlice {
+  layout: LayoutResult | null
+  dock: Partial<Record<NativeSlotId, DockInfo>>
+  theme: ThemeId
+  tintShield: TintShieldLevel
+  observatoryMode: boolean
+  hasMaximizedApp: boolean
+}
+
+const SLOT_HEADER_INSET = 27
+
 /**
- * 全透明穿透特效层（?overlay=1）：
- * 按需唤醒 rAF —— 无动画播放时零循环、窗口隐藏（0% 核显消耗）。
+ * 全透明穿透特效与全域融色滤光层（?overlay=1）：
+ * 1. 按需唤醒 rAF 动画 —— 无光束/跃迁播放时 0 帧循环（0% 显卡占用）；
+ * 2. 静态 DOM/CSS「全域主题融色滤光罩」—— 在外部原生实窗（反重力/飞书/豆包/Gemini/Obsidian）上方叠加
+ *    0.0ms 完全鼠标穿透（setIgnoreMouseEvents(true)）的主题色调融合玻璃罩，彻底消除刺眼纯白与突兀黑框割裂！
  */
 export const FxOverlay: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
-  const stateRef = useRef<ShellState | null>(null)
+  const stateRef = useRef<Partial<ShellState> | null>(null)
   const beamsRef = useRef<ActiveBeam[]>([])
   const warpsRef = useRef<ActiveWarp[]>([])
   const portalsRef = useRef<ActivePortal[]>([])
   const handoffTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [handoff, setHandoff] = useState<{ x: number; y: number; label: string } | null>(null)
+  const [overlaySlice, setOverlaySlice] = useState<OverlaySyncSlice>({
+    layout: null,
+    dock: {},
+    theme: 'deep-space',
+    tintShield: 'off',
+    observatoryMode: false,
+    hasMaximizedApp: false
+  })
 
   useEffect(() => {
     document.documentElement.classList.add('fx-overlay-mode')
     document.body.classList.add('fx-overlay-mode')
 
-    void window.starbridge.getState().then((s) => {
-      if (s) stateRef.current = s
-    })
-    const offState = window.starbridge.onState((s) => {
+    const applySlice = (s: Partial<ShellState> | null): void => {
+      if (!s) return
       stateRef.current = s
-    })
+      const nextTheme = s.theme ?? 'deep-space'
+      document.documentElement.setAttribute('data-theme', nextTheme)
+      setOverlaySlice({
+        layout: s.layout ?? null,
+        dock: s.dock ?? {},
+        theme: nextTheme,
+        tintShield: s.tintShield ?? 'off',
+        observatoryMode: Boolean(s.observatoryMode),
+        hasMaximizedApp: Boolean(s.hasMaximizedApp)
+      })
+    }
+
+    void window.starbridge.getState().then((s) => applySlice(s))
+    const offState = window.starbridge.onState((s) => applySlice(s))
 
     const canvas = canvasRef.current
     const ctx = canvas?.getContext('2d')
@@ -172,7 +215,7 @@ export const FxOverlay: React.FC = () => {
 
     const slotCenter = (slot?: SlotId): { x: number; y: number } => {
       const s = stateRef.current
-      const r: Rect | undefined = slot ? s?.layout.slots[slot] : undefined
+      const r: Rect | undefined = slot ? s?.layout?.slots[slot] : undefined
       if (r) return { x: r.x + r.w / 2, y: r.y + r.h / 2 }
       return { x: window.innerWidth * 0.5, y: window.innerHeight * 0.5 }
     }
@@ -180,7 +223,7 @@ export const FxOverlay: React.FC = () => {
     const themeColor = (): string => {
       const t = stateRef.current?.theme
       if (t === 'mars-outpost') return '#fb923c'
-      if (t === 'holo-blueprint') return '#7dd3fc'
+      if (t === 'cyber-mech') return '#00f5a0'
       return '#38bdf8'
     }
 
@@ -237,12 +280,53 @@ export const FxOverlay: React.FC = () => {
     }
   }, [])
 
+  // 计算当前在屏幕上真实露出的外部原生实窗区域（最大化任意应用或观景态时 0ms 清空，绝不残留透明浮框）
+  const tintedNativeRects = useMemo(() => {
+    if (
+      overlaySlice.observatoryMode ||
+      overlaySlice.hasMaximizedApp ||
+      overlaySlice.tintShield === 'off' ||
+      !overlaySlice.layout
+    ) {
+      return []
+    }
+    const out: Array<{ slot: NativeSlotId; rect: Rect }> = []
+    for (const slot of NATIVE_SLOTS) {
+      const r = overlaySlice.layout.slots[slot]
+      const st = overlaySlice.dock[slot]?.status
+      if (!r || st !== 'docked') continue
+      if (r.h <= SLOT_HEADER_INSET + 32) continue
+      out.push({
+        slot,
+        rect: {
+          x: r.x + 1,
+          y: r.y + SLOT_HEADER_INSET,
+          w: Math.max(40, r.w - 2),
+          h: Math.max(30, r.h - SLOT_HEADER_INSET - 1)
+        }
+      })
+    }
+    return out
+  }, [overlaySlice])
+
   return (
-    <div className="fx-overlay-root">
+    <div className="fx-overlay-root" data-theme={overlaySlice.theme}>
+      {tintedNativeRects.map(({ slot, rect }) => (
+        <div
+          key={slot}
+          className={`tint-shield-pane level-${overlaySlice.tintShield}`}
+          style={{
+            left: rect.x,
+            top: rect.y,
+            width: rect.w,
+            height: rect.h
+          }}
+        />
+      ))}
       <canvas ref={canvasRef} className="fx-overlay-canvas" />
       {handoff && (
         <div className="handoff-toast" style={{ left: handoff.x, top: handoff.y }}>
-          <span className="handoff-icons">🧑‍🚀 🤝 👽</span>
+          <span className="handoff-icons">🧑‍🚀 🤝 🤖</span>
           <span className="handoff-text">{handoff.label}</span>
         </div>
       )}

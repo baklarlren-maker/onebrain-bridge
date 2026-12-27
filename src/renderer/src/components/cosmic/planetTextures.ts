@@ -7,11 +7,17 @@ import earthCloudsUrl from '../../assets/planets/earth_clouds.jpg'
 import earthLightsUrl from '../../assets/planets/earth_lights.jpg'
 import earthSpecUrl from '../../assets/planets/earth_spec.jpg'
 import moonUrl from '../../assets/planets/moon.jpg'
+import sunUrl from '../../assets/planets/sun.jpg'
+import mercuryUrl from '../../assets/planets/mercury.jpg'
+import venusUrl from '../../assets/planets/venus.jpg'
 import marsUrl from '../../assets/planets/mars.jpg'
 import jupiterUrl from '../../assets/planets/jupiter.jpg'
 import saturnUrl from '../../assets/planets/saturn.jpg'
+import uranusUrl from '../../assets/planets/uranus.jpg'
+import neptuneUrl from '../../assets/planets/neptune.jpg'
 
 export type TexturedPlanetKey =
+  | 'sun'
   | 'earth'
   | 'moon'
   | 'mercury'
@@ -351,12 +357,17 @@ export function preloadRealPlanetTextures(): void {
     })
     .catch(() => {})
 
-  // 2. 真实 NASA LRO 月球 / 火星 / 木星 / 土星实拍贴图
+  // 2. 真实 NASA SDO 太阳 / LRO 月球 / 水星 / 金星 / 火星 / 木星 / 土星 / 天王星 / 海王星实拍贴图
   const singles: Array<[TexturedPlanetKey, string]> = [
+    ['sun', sunUrl],
     ['moon', moonUrl],
+    ['mercury', mercuryUrl],
+    ['venus', venusUrl],
     ['mars', marsUrl],
     ['jupiter', jupiterUrl],
-    ['saturn', saturnUrl]
+    ['saturn', saturnUrl],
+    ['uranus', uranusUrl],
+    ['neptune', neptuneUrl]
   ]
   for (const [key, url] of singles) {
     void loadImagePixels(url, PHOTO_W, PHOTO_H)
@@ -389,7 +400,12 @@ function buildProceduralTexture(key: TexturedPlanetKey): PlanetTextureSet {
       let g = 140
       let b = 145
 
-      if (key === 'earth') {
+      if (key === 'sun') {
+        const gran = fbmWrap(u, v, 16, 4, 313)
+        r = 248 + (gran - 0.5) * 24
+        g = 172 + (gran - 0.5) * 92
+        b = 46 + (gran - 0.5) * 52
+      } else if (key === 'earth') {
         const n = fbmWrap(u, v, 8, 4, 71)
         const isIce = absLat > 78
         if (isIce) {
@@ -479,9 +495,10 @@ export function drawPhotorealPlanet(
   const rotShift = Math.floor(rotNorm * tex.w) & wMask
   const cloudShift = Math.floor((((rotNorm * 1.16) % 1) * tex.w)) & wMask
 
+  const isSun = key === 'sun'
   const isEarth = key === 'earth'
   const isMars = key === 'mars'
-  const isAtmo = isEarth || isMars || key === 'venus' || key === 'uranus' || key === 'neptune'
+  const isAtmo = !isSun && (isEarth || isMars || key === 'venus' || key === 'uranus' || key === 'neptune')
   const atmoR = isEarth ? 78 : isMars ? 242 : key === 'venus' ? 248 : 112
   const atmoG = isEarth ? 186 : isMars ? 132 : key === 'venus' ? 210 : 206
   const atmoB = isEarth ? 255 : isMars ? 88 : key === 'venus' ? 138 : 255
@@ -511,6 +528,17 @@ export function drawPhotorealPlanet(
         g = g + (day[t4n + 1] - g) * wf
         b = b + (day[t4n + 2] - b) * wf
       }
+    }
+
+    if (isSun) {
+      // 恒星自发光光球层：真实太阳临边昏暗物理定律（Solar Limb Darkening）+ 炽热米粒组织增亮
+      const limb = Math.max(0.32, 1.0 - Math.pow(lut.fresnel[i], 0.42) * 0.62)
+      const hotCore = (1.0 - lut.fresnel[i]) * 26
+      data[outIdx] = clampByte(r * (0.52 + limb * 0.66) + hotCore)
+      data[outIdx + 1] = clampByte(g * (0.34 + limb * 0.78) + hotCore * 0.72)
+      data[outIdx + 2] = clampByte(b * (0.18 + limb * 0.88) + hotCore * 0.28)
+      data[outIdx + 3] = lut.edgeAlpha[i]
+      continue
     }
 
     // 地球独立快漂 NASA 柔化卫星云层 + 地面/海面立体云影

@@ -26,24 +26,71 @@ if (-not (Test-Path $descPath)) {
 }
 $desc = Get-Content $descPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $base = "http://127.0.0.1:$($desc.port)"
-$headers = @{ Authorization = "Bearer $($desc.token)" }
+$token = [string]$desc.token
 
-function Send-Utf8Post([string]$Uri, [hashtable]$Payload) {
-  $body = $Payload | ConvertTo-Json -Compress -Depth 6
-  $bytes = [Text.Encoding]::UTF8.GetBytes($body)
-  return Invoke-RestMethod -Uri $Uri -Headers $headers -Method Post -ContentType "application/json; charset=utf-8" -Body $bytes
+function Assert-BridgeAlive([System.Exception]$InnerError) {
+  $procPid = 0
+  if ($desc.PSObject.Properties.Name -contains "pid" -and $desc.pid) {
+    $procPid = [int]$desc.pid
+  }
+  if ($procPid -gt 0) {
+    $alive = Get-Process -Id $procPid -ErrorAction SilentlyContinue
+    if (-not $alive) {
+      throw "星桥 Bridge 当前未运行（上次记录的进程 PID=$procPid 已退出，端口 $($desc.port) 未监听）。请重新启动桌面上的「星桥 OneBrain Bridge」后再执行派单。"
+    }
+  }
+  throw "无法连接本地星桥 Bridge（$base）：$($InnerError.Message)"
+}
+
+# 兼容 Windows PowerShell 5.1：强制绕过全局系统 HTTP 代理，直连 127.0.0.1 环回端口
+function Invoke-LoopbackJson([string]$Method, [string]$Uri, [hashtable]$Payload = $null) {
+  try {
+    $req = [System.Net.HttpWebRequest]::Create($Uri)
+    $req.Method = $Method
+    $req.Proxy = $null
+    $req.Timeout = 15000
+    $req.ReadWriteTimeout = 15000
+    $req.Headers.Add("Authorization", "Bearer $token")
+    if ($null -ne $Payload) {
+      $jsonBody = $Payload | ConvertTo-Json -Compress -Depth 6
+      $bytes = [Text.Encoding]::UTF8.GetBytes($jsonBody)
+      $req.ContentType = "application/json; charset=utf-8"
+      $req.ContentLength = $bytes.Length
+      $reqStream = $req.GetRequestStream()
+      $reqStream.Write($bytes, 0, $bytes.Length)
+      $reqStream.Close()
+    }
+    $resp = [System.Net.HttpWebResponse]$req.GetResponse()
+    $reader = New-Object System.IO.StreamReader($resp.GetResponseStream(), [Text.Encoding]::UTF8)
+    $rawText = $reader.ReadToEnd()
+    $reader.Close()
+    $resp.Close()
+    if ([string]::IsNullOrWhiteSpace($rawText)) { return @{} }
+    return ($rawText | ConvertFrom-Json)
+  } catch [System.Net.WebException] {
+    $webResp = $_.Exception.Response
+    if ($null -ne $webResp) {
+      $errReader = New-Object System.IO.StreamReader($webResp.GetResponseStream(), [Text.Encoding]::UTF8)
+      $errBody = $errReader.ReadToEnd()
+      $errReader.Close()
+      throw "星桥 Bridge 返回 HTTP 错误 ($(([int]$webResp.StatusCode)))：$errBody"
+    }
+    Assert-BridgeAlive $_.Exception
+  } catch {
+    Assert-BridgeAlive $_.Exception
+  }
 }
 
 switch ($Action) {
   "health" {
-    Invoke-RestMethod -Uri "$base/health" -Headers $headers -Method Get | ConvertTo-Json -Depth 5
+    Invoke-LoopbackJson "GET" "$base/health" | ConvertTo-Json -Depth 5
   }
   "git-summary" {
-    Invoke-RestMethod -Uri "$base/git/summary" -Headers $headers -Method Get | ConvertTo-Json -Depth 6
+    Invoke-LoopbackJson "GET" "$base/git/summary" | ConvertTo-Json -Depth 6
   }
   "board-list" {
     $q = if ($OpenOnly) { "?status=open" } else { "" }
-    Invoke-RestMethod -Uri "$base/board$q" -Headers $headers -Method Get | ConvertTo-Json -Depth 6
+    Invoke-LoopbackJson "GET" "$base/board$q" | ConvertTo-Json -Depth 6
   }
   "board-update" {
     if (-not $TaskId) { throw "缺少 -TaskId 工单编号" }
@@ -52,21 +99,21 @@ switch ($Action) {
     if ($Resolution) { $p.resolution = $Resolution }
     if ($RiskLevel) { $p.riskLevel = $RiskLevel }
     if ($Artifacts.Count -gt 0) { $p.artifacts = $Artifacts }
-    Send-Utf8Post "$base/board/$TaskId/status" $p | ConvertTo-Json -Depth 6
+    Invoke-LoopbackJson "POST" "$base/board/$TaskId/status" $p | ConvertTo-Json -Depth 6
   }
   "board-delete" {
     if (-not $TaskId) { throw "缺少 -TaskId 工单编号" }
-    Invoke-RestMethod -Uri "$base/board/$TaskId" -Headers $headers -Method Delete | ConvertTo-Json -Depth 5
+    Invoke-LoopbackJson "DELETE" "$base/board/$TaskId" | ConvertTo-Json -Depth 5
   }
   "board-clear-done" {
-    Send-Utf8Post "$base/board/clear-done" @{} | ConvertTo-Json -Depth 5
+    Invoke-LoopbackJson "POST" "$base/board/clear-done" @{} | ConvertTo-Json -Depth 5
   }
   "dispatch" {
     if (-not $Text) { throw "缺少 -Text 派单内容" }
-    Send-Utf8Post "$base/dispatch" @{ to = $To; text = $Text; from = $From } | ConvertTo-Json -Depth 5
+    Invoke-LoopbackJson "POST" "$base/dispatch" @{ to = $To; text = $Text; from = $From } | ConvertTo-Json -Depth 5
   }
   "deck" {
-    Send-Utf8Post "$base/deck" @{ deck = $Deck } | ConvertTo-Json -Depth 5
+    Invoke-LoopbackJson "POST" "$base/deck" @{ deck = $Deck } | ConvertTo-Json -Depth 5
   }
   "board" {
     $p = @{
@@ -80,9 +127,9 @@ switch ($Action) {
     if ($Resolution) { $p.resolution = $Resolution }
     if ($RiskLevel) { $p.riskLevel = $RiskLevel }
     if ($Artifacts.Count -gt 0) { $p.artifacts = $Artifacts }
-    Send-Utf8Post "$base/board" $p | ConvertTo-Json -Depth 5
+    Invoke-LoopbackJson "POST" "$base/board" $p | ConvertTo-Json -Depth 5
   }
   "fx" {
-    Send-Utf8Post "$base/fx" @{ type = $FxType; fromSlot = "command"; toSlot = $To; label = $Text } | ConvertTo-Json -Depth 5
+    Invoke-LoopbackJson "POST" "$base/fx" @{ type = $FxType; fromSlot = "command"; toSlot = $To; label = $Text } | ConvertTo-Json -Depth 5
   }
 }

@@ -1,114 +1,157 @@
-/* ===================== 三套完整视觉语言主题（1+2 航天精密 + 灵动科幻） ===================== */
+/* ===================== 三套完整差异化视觉语言主题（与三大独立交互世界 1:1 映射） ===================== */
 
 /* 1. 深空舰桥（Deep Space）：航天精密黑曜石 + 1px 冰青微光 + 静谧呼吸高亮 */
 :root,
 [data-theme="deep-space"] {
   --bg: #050914;
-  --bg-grad: radial-gradient(circle at 18% 12%, rgba(56, 189, 248, 0.13), transparent 36%),
+  --bg-grad: radial-gradient(circle at 18% 12%, rgba(56, 189, 248, 0.14), transparent 36%),
     radial-gradient(circle at 84% 84%, rgba(37, 99, 235, 0.13), transparent 42%),
-    linear-gradient(180deg, #040812 0%, #070e1f 100%);
+    linear-gradient(180deg, #040812 0%, #071022 100%);
   --grid-line: rgba(56, 189, 248, 0.038);
   --grid-major: rgba(56, 189, 248, 0.07);
-  --panel: rgba(10, 19, 38, 0.84);
-  --panel-header: rgba(12, 26, 50, 0.96);
-  --bar-bg: rgba(6, 13, 28, 0.96);
-  --border: rgba(56, 189, 248, 0.28);
-  --border-strong: rgba(56, 189, 248, 0.68);
+  --panel: rgba(9, 19, 38, 0.86);
+  --panel-header: rgba(12, 26, 52, 0.96);
+  --bar-bg: rgba(6, 13, 28, 0.97);
+  --border: rgba(56, 189, 248, 0.3);
+  --border-strong: rgba(56, 189, 248, 0.72);
   --accent: #38bdf8;
-  --accent-dim: rgba(56, 189, 248, 0.15);
+  --accent-secondary: #818cf8;
+  --accent-dim: rgba(56, 189, 248, 0.16);
   --ok: #34d399;
   --warn: #fbbf24;
   --fail: #f87171;
   --text: #e2f1ff;
-  --muted: #829ec0;
-  --scanline: rgba(56, 189, 248, 0.025);
+  --muted: #84a2c4;
+  --scanline: rgba(56, 189, 248, 0.024);
+  --tint-soft-bg: rgba(6, 20, 44, 0.16);
+  --tint-deep-bg: rgba(5, 16, 36, 0.34);
+  --tint-border: rgba(56, 189, 248, 0.32);
   --radius-panel: 6px;
 }
 
-/* 2. 全息蓝图（Holo Blueprint）：CAD 16px/80px 双层工程网 + 零圆角直角制图 + 实时坐标标尺 */
-[data-theme="holo-blueprint"] {
-  --bg: #05142d;
-  --bg-grad: linear-gradient(180deg, #061838 0%, #09224d 100%);
-  --grid-line: rgba(125, 211, 252, 0.085);
-  --grid-major: rgba(147, 197, 253, 0.22);
-  --panel: rgba(7, 27, 62, 0.86);
-  --panel-header: rgba(10, 36, 84, 0.97);
-  --bar-bg: rgba(5, 20, 48, 0.97);
-  --border: rgba(147, 197, 253, 0.44);
-  --border-strong: rgba(186, 230, 253, 0.92);
-  --accent: #7dd3fc;
-  --accent-dim: rgba(125, 211, 252, 0.2);
-  --ok: #4ade80;
-  --warn: #fde047;
+/* 2. 机甲纪元 · 机械乐园（Cyber-Mech）：拉丝枪铁钛灰黑 + 荧光量子绿 × 电光钨金 + 45° 机械切角装甲框 */
+[data-theme="cyber-mech"] {
+  --bg: #080d0f;
+  --bg-grad: radial-gradient(circle at 15% 15%, rgba(0, 245, 160, 0.13), transparent 38%),
+    radial-gradient(circle at 86% 82%, rgba(234, 179, 8, 0.11), transparent 40%),
+    repeating-linear-gradient(
+      135deg,
+      rgba(0, 245, 160, 0.015) 0px,
+      rgba(0, 245, 160, 0.015) 1px,
+      transparent 1px,
+      transparent 10px
+    ),
+    linear-gradient(180deg, #070b0d 0%, #0d1417 100%);
+  --grid-line: rgba(0, 245, 160, 0.055);
+  --grid-major: rgba(234, 179, 8, 0.13);
+  --panel: rgba(13, 21, 24, 0.89);
+  --panel-header: rgba(17, 29, 32, 0.97);
+  --bar-bg: rgba(9, 15, 17, 0.98);
+  --border: rgba(0, 245, 160, 0.34);
+  --border-strong: rgba(0, 245, 160, 0.86);
+  --accent: #00f5a0;
+  --accent-secondary: #eab308;
+  --accent-dim: rgba(0, 245, 160, 0.17);
+  --ok: #00f5a0;
+  --warn: #eab308;
   --fail: #fb7185;
-  --text: #f0f9ff;
-  --muted: #9ec5eb;
-  --scanline: rgba(186, 230, 253, 0.032);
-  --radius-panel: 0px;
+  --text: #eafff5;
+  --muted: #88b3a4;
+  --scanline: rgba(0, 245, 160, 0.026);
+  --tint-soft-bg: rgba(6, 24, 18, 0.17);
+  --tint-deep-bg: rgba(5, 20, 15, 0.35);
+  --tint-border: rgba(0, 245, 160, 0.36);
+  --radius-panel: 2px;
   --radius-card: 2px;
   --radius-btn: 2px;
 }
 
-[data-theme="holo-blueprint"] .hud-root {
+[data-theme="cyber-mech"] .hud-root {
   background-image:
     linear-gradient(var(--grid-major) 1px, transparent 1px),
     linear-gradient(90deg, var(--grid-major) 1px, transparent 1px),
     linear-gradient(var(--grid-line) 1px, transparent 1px),
     linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
-  background-size: 80px 80px, 80px 80px, 16px 16px, 16px 16px;
+  background-size: 96px 96px, 96px 96px, 24px 24px, 24px 24px;
 }
 
-[data-theme="holo-blueprint"] .hud-box::before,
-[data-theme="holo-blueprint"] .hud-box::after {
-  width: 9px;
-  height: 9px;
-  border-width: 1.5px;
+[data-theme="cyber-mech"] .hud-box {
+  box-shadow:
+    inset 0 1px 0 rgba(0, 245, 160, 0.22),
+    inset 0 -1px 0 rgba(234, 179, 8, 0.16),
+    0 4px 18px rgba(0, 0, 0, 0.5);
 }
 
-/* 3. 火星基地（Mars Outpost）：拉丝暗铁工业微纹理 + 琥珀战术开关 + 切角舱体边框 */
+[data-theme="cyber-mech"] .hud-box::before,
+[data-theme="cyber-mech"] .hud-box::after {
+  width: 10px;
+  height: 10px;
+  border-width: 2px;
+  border-color: #eab308;
+}
+
+[data-theme="cyber-mech"] .slot-header,
+[data-theme="cyber-mech"] .side-head {
+  background-image: linear-gradient(
+    90deg,
+    rgba(0, 245, 160, 0.1) 0%,
+    rgba(17, 29, 32, 0.96) 35%,
+    rgba(234, 179, 8, 0.08) 100%
+  );
+  border-bottom-color: rgba(0, 245, 160, 0.32);
+}
+
+/* 3. 火星殖民 · 星舰基地（Mars Colony）：赤铁矿暗红黑 + SpaceX 不锈钢冷银 × 猛禽尾焰橙 */
 [data-theme="mars-outpost"] {
-  --bg: #150b08;
-  --bg-grad: radial-gradient(circle at 22% 16%, rgba(249, 115, 22, 0.18), transparent 42%),
-    radial-gradient(circle at 82% 86%, rgba(185, 28, 28, 0.16), transparent 46%),
+  --bg: #130907;
+  --bg-grad: radial-gradient(circle at 20% 15%, rgba(251, 146, 60, 0.2), transparent 42%),
+    radial-gradient(circle at 84% 86%, rgba(185, 28, 28, 0.18), transparent 46%),
     repeating-linear-gradient(
       90deg,
-      rgba(255, 255, 255, 0.012) 0px,
-      rgba(255, 255, 255, 0.012) 1px,
+      rgba(203, 213, 225, 0.016) 0px,
+      rgba(203, 213, 225, 0.016) 1px,
       transparent 1px,
-      transparent 3px
+      transparent 4px
     ),
-    linear-gradient(180deg, #160b08 0%, #24120c 100%);
-  --grid-line: rgba(251, 146, 60, 0.055);
-  --grid-major: rgba(251, 146, 60, 0.12);
-  --panel: rgba(34, 17, 12, 0.88);
-  --panel-header: rgba(50, 24, 16, 0.97);
-  --bar-bg: rgba(26, 12, 8, 0.97);
-  --border: rgba(251, 146, 60, 0.36);
-  --border-strong: rgba(251, 146, 60, 0.8);
+    linear-gradient(180deg, #140907 0%, #23100b 100%);
+  --grid-line: rgba(251, 146, 60, 0.06);
+  --grid-major: rgba(203, 213, 225, 0.12);
+  --panel: rgba(31, 15, 11, 0.89);
+  --panel-header: rgba(46, 21, 14, 0.97);
+  --bar-bg: rgba(22, 10, 7, 0.98);
+  --border: rgba(251, 146, 60, 0.38);
+  --border-strong: rgba(251, 146, 60, 0.85);
   --accent: #fb923c;
-  --accent-dim: rgba(251, 146, 60, 0.18);
+  --accent-secondary: #cbd5e1;
+  --accent-dim: rgba(251, 146, 60, 0.19);
   --ok: #4ade80;
   --warn: #facc15;
   --fail: #f87171;
-  --text: #fff2e6;
-  --muted: #cca086;
+  --text: #fff3e8;
+  --muted: #cfa48c;
   --scanline: rgba(251, 146, 60, 0.025);
-  --radius-panel: 3px;
+  --tint-soft-bg: rgba(38, 15, 8, 0.17);
+  --tint-deep-bg: rgba(32, 12, 6, 0.35);
+  --tint-border: rgba(251, 146, 60, 0.36);
+  --radius-panel: 4px;
   --radius-card: 3px;
-  --radius-btn: 2px;
+  --radius-btn: 3px;
 }
 
 [data-theme="mars-outpost"] .hud-box {
-  box-shadow: inset 0 1px 0 rgba(251, 146, 60, 0.18), 0 4px 16px rgba(0, 0, 0, 0.45);
+  box-shadow:
+    inset 0 1px 0 rgba(203, 213, 225, 0.22),
+    inset 0 -1px 0 rgba(251, 146, 60, 0.2),
+    0 4px 18px rgba(0, 0, 0, 0.48);
 }
 
 [data-theme="mars-outpost"] .slot-header,
 [data-theme="mars-outpost"] .side-head {
   background-image: repeating-linear-gradient(
     -45deg,
-    rgba(251, 146, 60, 0.05),
-    rgba(251, 146, 60, 0.05) 6px,
-    transparent 6px,
-    transparent 12px
+    rgba(251, 146, 60, 0.06),
+    rgba(251, 146, 60, 0.06) 6px,
+    rgba(203, 213, 225, 0.025) 6px,
+    rgba(203, 213, 225, 0.025) 12px
   );
 }

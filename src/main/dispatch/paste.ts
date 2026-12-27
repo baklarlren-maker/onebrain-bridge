@@ -1,7 +1,7 @@
 // 剪贴板无痕粘贴注入（人工在环 HITL：串行互斥锁 + 前景窗口核验 + 绝不自动按回车发送）
 import { clipboard } from 'electron'
 import koffi from 'koffi'
-import { getForegroundHwnd } from '../dock/win32'
+import { focusWindow, getForegroundHwnd, getWindowProcessId } from '../dock/win32'
 
 const user32 = koffi.load('user32.dll')
 
@@ -49,33 +49,46 @@ function sendCtrlV(): number {
 let pasteMutex: Promise<unknown> = Promise.resolve()
 
 /**
- * 串行化安全粘贴：备份原剪贴板 -> 写入派单文本 -> 校验目标前景窗口句柄 -> 发送 Ctrl+V -> 还原原剪贴板。
- * 注意：绝不自动按回车，由用户在目标 AI 框中确认后再发；前景漂移时中止粘贴防误投。
+ * 串行化安全粘贴（防吞词保留剪贴板兜底版）：
+ * 写入派单文本 -> 等待窗口激活 -> 校验前景句柄（支持同进程子窗口容错与一次重聚焦） -> 发送 Ctrl+V -> 600ms 稳定窗口 -> 保留派单在剪贴板兜底。
+ * 注意：绝不自动按回车，由用户在目标 AI 框中确认后再发；若目标输入框未聚焦，随手按一次 Ctrl+V 即可补贴，绝不吞词。
  */
 export function safePasteToFocusedWindow(
   text: string,
   expectedHwnd?: number
 ): Promise<{ ok: boolean; sentKeys: number; detail?: string }> {
   const run = async (): Promise<{ ok: boolean; sentKeys: number; detail?: string }> => {
-    const prevText = await clipboard.readText()
-    try {
-      await clipboard.writeText(text)
-      await sleep(180)
-      if (expectedHwnd) {
+    await clipboard.writeText(text)
+    await sleep(220)
+    if (expectedHwnd) {
+      const expectedPid = getWindowProcessId(expectedHwnd)
+      const isTargetActive = (): boolean => {
         const fg = getForegroundHwnd()
-        if (fg !== expectedHwnd) {
-          return {
-            ok: false,
-            sentKeys: 0,
-            detail: '目标窗口未成功置前，已中止粘贴防止误投其他窗口（请点一次目标框后重试）'
-          }
+        if (!fg) return false
+        if (fg === expectedHwnd) return true
+        return expectedPid > 0 && getWindowProcessId(fg) === expectedPid
+      }
+      if (!isTargetActive()) {
+        focusWindow(expectedHwnd)
+        await sleep(200)
+      }
+      if (!isTargetActive()) {
+        return {
+          ok: false,
+          sentKeys: 0,
+          detail: '目标窗口未置前，已中止自动按键防误投；派单文本已保留在剪贴板（点目标输入框按 Ctrl+V 即可粘贴）'
         }
       }
-      const sentKeys = sendCtrlV()
-      await sleep(220)
-      return { ok: sentKeys > 0, sentKeys }
-    } finally {
-      if (prevText) await clipboard.writeText(prevText)
+    }
+    const sentKeys = sendCtrlV()
+    await sleep(600)
+    return {
+      ok: sentKeys > 0,
+      sentKeys,
+      detail:
+        sentKeys > 0
+          ? '已粘贴到目标窗口并保留剪贴板兜底（若光标未在输入框可按 Ctrl+V 补贴，确认后按回车发送）'
+          : '模拟按键未生效，派单文本已保留在剪贴板（请点目标框按 Ctrl+V）'
     }
   }
 

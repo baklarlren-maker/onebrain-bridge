@@ -2,9 +2,16 @@ import React, { useMemo, useState } from 'react'
 import {
   BOARD_NEXT_STATUS,
   BOARD_STATUS_LABELS,
+  ROW1_SLOTS,
+  ROW3_SLOTS,
   SLOT_LABELS,
+  UTIL_SLOTS,
   type BoardEntry,
-  type NativeSlotId
+  type NativeSlotId,
+  type Row1SlotId,
+  type Row3SlotId,
+  type SlotId,
+  type UtilSlotId
 } from '@shared/types'
 import { useBridgeStore } from '../store/useBridgeStore'
 import { playSfx } from '../sound'
@@ -24,10 +31,22 @@ function resolveTargetSlot(to: string): NativeSlotId {
 
 export const RightSidebar: React.FC = React.memo(() => {
   const layout = useBridgeStore((s) => s.state?.layout)
+  const mode = useBridgeStore((s) => s.state?.mode ?? 'panorama')
+  const focus = useBridgeStore((s) => s.state?.focus ?? null)
+  const popoutSlot = useBridgeStore((s) => s.state?.popoutSlot ?? null)
+  const dockMap = useBridgeStore((s) => s.state?.dock ?? {})
+  const webUrls = useBridgeStore((s) => s.state?.webUrls)
+  const row1ViewMode = useBridgeStore((s) => s.state?.row1ViewMode ?? 'accordion')
+  const activeRow1Slot = useBridgeStore((s) => s.state?.activeRow1Slot ?? 'doubao')
+  const utilViewMode = useBridgeStore((s) => s.state?.utilViewMode ?? 'tabs')
+  const activeUtilSlot = useBridgeStore((s) => s.state?.activeUtilSlot ?? 'obsidian')
+  const row3ViewMode = useBridgeStore((s) => s.state?.row3ViewMode ?? 'accordion')
+  const activeRow3Slot = useBridgeStore((s) => s.state?.activeRow3Slot ?? 'radar')
   const projects = useBridgeStore((s) => s.state?.projects ?? [])
   const board = useBridgeStore((s) => s.state?.board ?? [])
   const ensembles = useBridgeStore((s) => s.state?.ensembles ?? [])
   const miniSlot = useBridgeStore((s) => s.state?.miniSlot ?? null)
+  const hasSwappedSlots = useBridgeStore((s) => Boolean(s.state?.hasSwappedSlots))
   const bridgePort = useBridgeStore((s) => s.state?.bridgePort)
   const fxTier = useBridgeStore((s) => s.state?.effectiveFxTier ?? 'mid')
   const sound = useBridgeStore((s) => s.state?.sound ?? true)
@@ -49,6 +68,8 @@ export const RightSidebar: React.FC = React.memo(() => {
   const flashToast = useBridgeStore((s) => s.flashToast)
 
   const [boardFilter, setBoardFilter] = useState<'open' | 'done'>('open')
+  const [guideMode, setGuideMode] = useState<'bridge' | 'cosmic'>('bridge')
+  const [miniActionMode, setMiniActionMode] = useState<'accordion' | 'stage' | 'swap'>('accordion')
 
   const sharedEnsembles = useMemo(
     () => ensembles.filter((e) => e.role === 'shared'),
@@ -322,10 +343,20 @@ export const RightSidebar: React.FC = React.memo(() => {
                     <span className="repo-name">{p.name}</span>
                     <button
                       className="repo-badges repo-badge-btn"
-                      title="点击弹出 Git 确认面板（联通 GitHub Desktop / Fetch / Pull / Commit / Push）"
+                      title="点击打开中文智能同步建议舱（大白话看懂改动 + 推荐方案 + 一键执行）"
                       onClick={() => setGitModalRepoPath(p.repoPath)}
                     >
-                      {p.error ? '异常' : `↑${p.ahead} ↓${p.behind} ✎${p.changes}`}
+                      {p.error
+                        ? '异常'
+                        : p.changes === 0 && p.ahead === 0 && p.behind === 0
+                          ? '✓已同步'
+                          : [
+                              p.behind > 0 ? `${p.behind}待拉` : '',
+                              p.changes > 0 ? `${p.changes}待存` : '',
+                              p.ahead > 0 ? `${p.ahead}待传` : ''
+                            ]
+                              .filter(Boolean)
+                              .join('·')}
                     </button>
                   </div>
                   {p.stageSummary && (
@@ -376,10 +407,10 @@ export const RightSidebar: React.FC = React.memo(() => {
                     </button>
                     <button
                       className="mini-btn"
-                      title="打开仓库同步确认面板（联通 GitHub Desktop）"
+                      title="打开中文智能同步建议舱（翻译改动 + 推荐方案 + 确认后代执行）"
                       onClick={() => setGitModalRepoPath(p.repoPath)}
                     >
-                      GH
+                      🧭同步
                     </button>
                     {idx > 0 && (
                       <button
@@ -567,9 +598,10 @@ export const RightSidebar: React.FC = React.memo(() => {
         </aside>
       )}
 
-      {/* 右侧栏 2：迷你切换框 & 快速传送门 */}
+      {/* 右侧栏 2：迷你切换框 · 三排 11 板块手风琴放大 / 全舞台独享 / 磁吸互换总控矩阵 */}
       {layout.regions.sidebarMini && (
         <aside
+          data-panel="mini-matrix"
           className="hud-box side-panel"
           style={{
             left: layout.regions.sidebarMini.x,
@@ -579,42 +611,198 @@ export const RightSidebar: React.FC = React.memo(() => {
           }}
         >
           <div className="side-head">
-            <span>迷你切换框 · 传送扩展位</span>
-            {miniSlot && (
-              <button className="mini-btn" onClick={() => void window.starbridge.swapMiniSlot(null)}>
-                清空
-              </button>
-            )}
+            <span>迷你切换框 · 11板块总控</span>
+            <div style={{ display: 'flex', gap: 3 }}>
+              {(
+                [
+                  ['accordion', '本排'],
+                  ['stage', '⤢全屏'],
+                  ['swap', '⇄互换']
+                ] as const
+              ).map(([mKey, mLbl]) => (
+                <button
+                  key={mKey}
+                  className={`mini-btn ${miniActionMode === mKey ? 'accent' : ''}`}
+                  title={
+                    mKey === 'accordion'
+                      ? '本排手风琴模式：点下方任意板块即在该排放大为主框'
+                      : mKey === 'stage'
+                        ? '全舞台独享模式：点下方任意板块即占满整个主舞台（再点还原）'
+                        : '传送互换模式：选定板块进入磁吸扩展位'
+                  }
+                  onClick={() => setMiniActionMode(mKey)}
+                >
+                  {mLbl}
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="side-content" style={{ justifyContent: 'space-between' }}>
-            {miniSlot ? (
-              <div className="repo-card">
-                <div className="repo-card-top">
-                  <span className="repo-name">⇄ {SLOT_LABELS[miniSlot]}</span>
-                  <button
-                    className="mini-btn accent"
-                    onClick={() => void window.starbridge.toggleFocus(miniSlot)}
-                  >
-                    放大
-                  </button>
+
+          <div className="side-content mini-matrix-content">
+            {(
+              [
+                {
+                  rowTitle: '一排 · AI与知识',
+                  isSplit: row1ViewMode === 'split',
+                  onToggleSplit: () =>
+                    void window.starbridge.setRow1ViewMode(row1ViewMode === 'accordion' ? 'split' : 'accordion'),
+                  items: [
+                    { slot: 'doubao' as SlotId, short: '豆包' },
+                    { slot: 'gemini' as SlotId, short: 'Gemini' },
+                    { slot: 'feishuWiki' as SlotId, short: '知识库' },
+                    { slot: 'githubHome' as SlotId, short: '我的GH仓' }
+                  ]
+                },
+                {
+                  rowTitle: '二排 · 核心工具',
+                  isSplit: utilViewMode === 'split',
+                  onToggleSplit: () =>
+                    void window.starbridge.setUtilViewMode(utilViewMode === 'tabs' ? 'split' : 'tabs'),
+                  items: [
+                    { slot: 'feishuMinutes' as SlotId, short: '总控/转写' },
+                    { slot: 'obsidian' as SlotId, short: 'Obsidian' },
+                    { slot: 'githubDesktop' as SlotId, short: 'Desktop' }
+                  ]
+                },
+                {
+                  rowTitle: '三排 · 破界与情报',
+                  isSplit: row3ViewMode === 'split',
+                  onToggleSplit: () =>
+                    void window.starbridge.setRow3ViewMode(row3ViewMode === 'accordion' ? 'split' : 'accordion'),
+                  items: [
+                    { slot: 'xList' as SlotId, short: '破界奇闻' },
+                    { slot: 'trending' as SlotId, short: 'GH飙升卡' },
+                    { slot: 'radar' as SlotId, short: '前沿速览' }
+                  ]
+                }
+              ] as const
+            ).map((grp) => (
+              <div key={grp.rowTitle} className="mini-matrix-row-group">
+                <div className="mini-matrix-row-hdr">
+                  <span>{grp.rowTitle}</span>
+                  {mode === 'panorama' && (
+                    <button className="mini-link-btn" onClick={grp.onToggleSplit}>
+                      {grp.isSplit ? '切主次' : '切平铺'}
+                    </button>
+                  )}
                 </div>
-                <div className="repo-commit">也可直接拖拽窗口到另一格位 ≤110px 触发金色磁吸互换</div>
+                <div className="mini-matrix-pills">
+                  {grp.items.map(({ slot, short }) => {
+                    const isNativeSlot =
+                      slot === 'doubao' ||
+                      slot === 'gemini' ||
+                      slot === 'obsidian' ||
+                      slot === 'githubDesktop' ||
+                      slot === 'feishuMinutes'
+                    const online = isNativeSlot
+                      ? Boolean(dockMap[slot] && dockMap[slot]?.status !== 'missing')
+                      : true
+                    const isRowActive =
+                      focus === slot ||
+                      (miniActionMode === 'swap' && miniSlot === slot) ||
+                      (mode === 'panorama' &&
+                        focus === null &&
+                        ((ROW1_SLOTS.includes(slot as Row1SlotId) &&
+                          row1ViewMode === 'accordion' &&
+                          activeRow1Slot === slot) ||
+                          (UTIL_SLOTS.includes(slot as UtilSlotId) &&
+                            utilViewMode === 'tabs' &&
+                            activeUtilSlot === slot) ||
+                          (ROW3_SLOTS.includes(slot as Row3SlotId) &&
+                            row3ViewMode === 'accordion' &&
+                            activeRow3Slot === slot)))
+
+                    return (
+                      <button
+                        key={slot}
+                        className={`mini-matrix-btn ${isRowActive ? 'active' : ''}`}
+                        title={`${SLOT_LABELS[slot]}（当前模式：${
+                          miniActionMode === 'accordion'
+                            ? '点击在本排放大为主框'
+                            : miniActionMode === 'stage'
+                              ? '点击全舞台独享放大'
+                              : '点击选入传送互换位'
+                        }）`}
+                        onClick={() => {
+                          playSfx('click', sound)
+                          if (miniActionMode === 'stage') {
+                            void window.starbridge.toggleFocus(focus === slot ? null : slot)
+                            return
+                          }
+                          if (miniActionMode === 'swap') {
+                            void window.starbridge.swapMiniSlot(slot)
+                            return
+                          }
+                          if (focus !== null) void window.starbridge.toggleFocus(null)
+                          if (ROW1_SLOTS.includes(slot as Row1SlotId)) {
+                            void window.starbridge.setRow1Slot(slot as Row1SlotId)
+                          } else if (UTIL_SLOTS.includes(slot as UtilSlotId)) {
+                            void window.starbridge.setUtilSlot(slot as UtilSlotId)
+                          } else if (ROW3_SLOTS.includes(slot as Row3SlotId)) {
+                            void window.starbridge.setRow3Slot(slot as Row3SlotId)
+                          }
+                        }}
+                      >
+                        <span className={`led ${online ? 'ok' : 'info'}`} />
+                        <span>{short}</span>
+                      </button>
+                    )
+                  })}
+                </div>
               </div>
-            ) : (
-              <div style={{ color: 'var(--muted)', fontSize: 10.5, lineHeight: 1.45 }}>
-                点格位右上角 <b>⇄</b> 或直接将原生窗口拖近另一格位（≤110px 金色双环预览）即可松手互换。
-              </div>
-            )}
-            <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-              <button className="mini-btn" onClick={() => void window.starbridge.swapMiniSlot('doubao')}>
-                ⇄ 豆包
+            ))}
+
+            <div className="mini-matrix-footer">
+              <button
+                className={`mini-matrix-btn cmd-pill ${focus === 'command' ? 'active' : ''}`}
+                title="全舞台放大或还原左侧「反重力 · 总控」"
+                onClick={() => {
+                  playSfx('click', sound)
+                  void window.starbridge.toggleFocus(focus === 'command' ? null : 'command')
+                }}
+              >
+                <span className={`led ${dockMap.command && dockMap.command.status !== 'missing' ? 'ok' : 'info'}`} />
+                <span>⚓ 反重力·总控 {focus === 'command' ? '(还原)' : '(⤢全屏)'}</span>
               </button>
-              <button className="mini-btn" onClick={() => void window.starbridge.swapMiniSlot('gemini')}>
-                ⇄ Gemini
-              </button>
-              <button className="mini-btn" onClick={() => void window.starbridge.swapMiniSlot('obsidian')}>
-                ⇄ Obsidian
-              </button>
+              {popoutSlot !== null && (
+                <button
+                  className="mini-btn accent"
+                  title="将当前弹起的实窗立即缩回星桥"
+                  onClick={() => void window.starbridge.popoutPortal(null)}
+                >
+                  ↩ 缩回弹起
+                </button>
+              )}
+              {focus !== null && (
+                <button
+                  className="mini-btn accent"
+                  onClick={() => void window.starbridge.toggleFocus(null)}
+                >
+                  ↩ 还原11格
+                </button>
+              )}
+              {miniSlot ? (
+                <button
+                  className="mini-btn accent"
+                  title={`已选互换起点：${SLOT_LABELS[miniSlot]}（再点另一个板块完成互换，或点此取消）`}
+                  onClick={() => void window.starbridge.swapMiniSlot(null)}
+                >
+                  ⇄ {SLOT_LABELS[miniSlot].slice(0, 4)} ×
+                </button>
+              ) : (
+                (miniActionMode === 'swap' || hasSwappedSlots) && (
+                  <button
+                    className="mini-btn"
+                    title="一键复位所有互换过的板块回默认坐标"
+                    onClick={() => {
+                      void window.starbridge.swapMiniSlot(null)
+                      flashToast('↺ 已复位所有板块至默认排布')
+                    }}
+                  >
+                    ↺ 复位
+                  </button>
+                )
+              )}
             </div>
           </div>
         </aside>
@@ -623,6 +811,7 @@ export const RightSidebar: React.FC = React.memo(() => {
       {/* 右侧栏 3：交互式 METR 力导向星图 + v4.4 零冲突快捷键指引 */}
       {layout.regions.sidebarGuide && (
         <aside
+          data-panel="guide"
           className="hud-box side-panel"
           style={{
             left: layout.regions.sidebarGuide.x,
@@ -666,36 +855,83 @@ export const RightSidebar: React.FC = React.memo(() => {
               <TopologyGraph onJumpDeck={(d) => void window.starbridge.setDeck(d)} />
             ) : (
               <>
-                <ul className="guide-list">
-                  <li>
-                    <span>一键全启并归位完整星桥</span>
-                    <kbd>Ctrl+Alt+Home</kbd>
-                  </li>
-                  <li>
-                    <span>深空星海观景 ↔ 工作区</span>
-                    <kbd>Ctrl+Alt+Shift+G</kbd>
-                  </li>
-                  <li>
-                    <span>切换 4 块甲板（零冲突）</span>
-                    <kbd>Ctrl+Alt+1~4</kbd>
-                  </li>
-                  <li>
-                    <span>宽窗焦点快切 5 大工具</span>
-                    <kbd>Alt+Shift+1~5</kbd>
-                  </li>
-                  <li>
-                    <span>退出全屏 / 缩回星桥</span>
-                    <kbd>Ctrl+Alt+End</kbd>
-                  </li>
-                  <li>
-                    <span>一键隐藏 / 唤回舰桥</span>
-                    <kbd>Ctrl+Alt+Space</kbd>
-                  </li>
-                  <li>
-                    <span>强制重新吸附全部窗口</span>
-                    <kbd>Ctrl+Alt+Shift+R</kbd>
-                  </li>
-                </ul>
+                <div className="guide-subtabs">
+                  <button
+                    className={`mini-btn ${guideMode === 'bridge' ? 'accent' : ''}`}
+                    onClick={() => setGuideMode('bridge')}
+                  >
+                    舰桥 & 多库联通
+                  </button>
+                  <button
+                    className={`mini-btn ${guideMode === 'cosmic' ? 'accent' : ''}`}
+                    onClick={() => setGuideMode('cosmic')}
+                  >
+                    星舰 & 12级深空
+                  </button>
+                </div>
+                {guideMode === 'bridge' ? (
+                  <ul className="guide-list">
+                    <li>
+                      <span>一键全启并归位完整星桥</span>
+                      <kbd>Ctrl+Alt+Home</kbd>
+                    </li>
+                    <li>
+                      <span>深空星海观景 ↔ 工作区</span>
+                      <kbd>Ctrl+Alt+Shift+G</kbd>
+                    </li>
+                    <li>
+                      <span>切换 4 甲板 / 退出全屏</span>
+                      <kbd>Ctrl+Alt+1~4 / End</kbd>
+                    </li>
+                    <li>
+                      <span>宽窗焦点快切 5 大工具</span>
+                      <kbd>Alt+Shift+1~5</kbd>
+                    </li>
+                    <li>
+                      <span>底栏 VPN 左键测速 / 右键唤起</span>
+                      <kbd>左键 / 右键</kbd>
+                    </li>
+                    <li>
+                      <span>窗口 📌 绑仓 / 情报多库选单</span>
+                      <kbd>点击框顶 📌 / 📥</kbd>
+                    </li>
+                    <li>
+                      <span>一键隐藏 / 唤回舰桥</span>
+                      <kbd>Ctrl+Alt+Space</kbd>
+                    </li>
+                  </ul>
+                ) : (
+                  <ul className="guide-list">
+                    <li>
+                      <span>手动矢量驾驶曲速星舰 SF-01</span>
+                      <kbd>W A S D / 方向键</kbd>
+                    </li>
+                    <li>
+                      <span>双联脉冲激光采集奇点晶簇</span>
+                      <kbd>Space</kbd>
+                    </li>
+                    <li>
+                      <span>阿库别瑞曲速护盾加力过载</span>
+                      <kbd>Shift</kbd>
+                    </li>
+                    <li>
+                      <span>冲入卡冈图雅黑洞穿越虫洞</span>
+                      <kbd>B</kbd>
+                    </li>
+                    <li>
+                      <span>开启 / 退出鼠标光标实时领航</span>
+                      <kbd>F</kbd>
+                    </li>
+                    <li>
+                      <span>瞬移 12 级宇宙星域（全景态）</span>
+                      <kbd>1~9 / 0 / - / =</kbd>
+                    </li>
+                    <li>
+                      <span>先关百科卡 → 再退回工作台</span>
+                      <kbd>Esc</kbd>
+                    </li>
+                  </ul>
+                )}
                 <div style={{ fontSize: 10, color: 'var(--muted)', marginTop: 4, lineHeight: 1.45 }}>
                   Bridge：{bridgePort ? `127.0.0.1:${bridgePort}` : '未启动'} · 右键系统托盘可彻底退出。
                 </div>

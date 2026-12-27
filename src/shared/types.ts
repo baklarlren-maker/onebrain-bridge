@@ -23,8 +23,12 @@ export type WebSlotId = 'feishuWiki' | 'githubHome' | 'xList' | 'trending' | 'ra
 export type SlotId = NativeSlotId | WebSlotId
 
 export type UtilSlotId = 'obsidian' | 'githubDesktop' | 'feishuMinutes'
+export type Row1SlotId = 'doubao' | 'gemini' | 'feishuWiki' | 'githubHome'
+export type Row3SlotId = 'xList' | 'trending' | 'radar'
 export type FocusToolSlotId = 'doubao' | 'gemini' | 'obsidian' | 'githubDesktop' | 'feishuMinutes'
+export const ROW1_SLOTS: Row1SlotId[] = ['doubao', 'gemini', 'feishuWiki', 'githubHome']
 export const UTIL_SLOTS: UtilSlotId[] = ['obsidian', 'githubDesktop', 'feishuMinutes']
+export const ROW3_SLOTS: Row3SlotId[] = ['xList', 'trending', 'radar']
 export const AI_STAGE_SLOTS: NativeSlotId[] = ['doubao', 'gemini']
 export const FOCUS_TOOL_SLOTS: FocusToolSlotId[] = ['doubao', 'gemini', 'obsidian', 'githubDesktop', 'feishuMinutes']
 
@@ -36,18 +40,348 @@ export type RegionId =
   | 'sidebarGuide'
   | 'sidebarRail'
   | 'focusDockStrip'
+  | 'rowSplitter12'
+  | 'rowSplitter23'
+  | 'colSplitterCmd'
 
 export type LayoutMode = 'deck' | 'panorama' | 'dual'
 export type ShellRole = 'single' | 'primary' | 'secondary'
 export type DeckId = 1 | 2 | 3 | 4
 export type PresetId = 'default' | 'focus-code' | 'meeting'
 
-export type ThemeId = 'deep-space' | 'holo-blueprint' | 'mars-outpost'
+export type ThemeId = 'deep-space' | 'cyber-mech' | 'mars-outpost'
+export type LegacyThemeId = ThemeId | 'holo-blueprint'
+export type ObservatoryWorld = 'cosmos' | 'cyber-mech' | 'mars-colony'
+export type TintShieldLevel = 'off' | 'soft' | 'deep'
+export type RowLayoutPref = 'accordion' | 'split'
 export type FxTier = 'high' | 'mid' | 'low'
 export type CompanionStyle = 'auto' | 'astronaut' | 'mech-bot' | 'off'
 export type EffectiveCompanion = 'astronaut' | 'mech-bot' | 'off'
 export type StageLayoutPref = 'focus' | 'tabs' | 'split'
 export type UtilLayoutPref = 'tabs' | 'split'
+
+export function normalizeThemeId(raw?: string | null): ThemeId {
+  if (raw === 'mars-outpost') return 'mars-outpost'
+  if (raw === 'cyber-mech' || raw === 'holo-blueprint') return 'cyber-mech'
+  return 'deep-space'
+}
+
+export function defaultWorldForTheme(theme: ThemeId): ObservatoryWorld {
+  if (theme === 'cyber-mech') return 'cyber-mech'
+  if (theme === 'mars-outpost') return 'mars-colony'
+  return 'cosmos'
+}
+
+export function defaultThemeForWorld(world: ObservatoryWorld): ThemeId {
+  if (world === 'cyber-mech') return 'cyber-mech'
+  if (world === 'mars-colony') return 'mars-outpost'
+  return 'deep-space'
+}
+
+export interface CustomAvatarAssets {
+  avatarDir: string
+  commanderModel: string | null
+  femaleAiModel: string | null
+}
+
+export interface LocalAiEngineHealth {
+  whisperReady: boolean
+  whisperPath: string
+  doclingReady: boolean
+  doclingPath: string
+  ffmpegReady: boolean
+  ffmpegPath: string
+  ollamaInstalled: boolean
+  ollamaPath: string
+  ollamaOnline: boolean
+  ollamaModels: string[]
+  gpuAccelerated: boolean
+}
+
+export interface WhisperTranscribeResult {
+  ok: boolean
+  text: string
+  markdown: string
+  sourceName: string
+  engine: string
+  detail: string
+}
+
+export interface DoclingIngestResult {
+  ok: boolean
+  title: string
+  markdownPreview: string
+  notePath?: string
+  relPath?: string
+  obsidianUri?: string
+  vaultName?: string
+  engine: string
+  detail: string
+}
+
+export interface SmartCommitSuggestion {
+  ok: boolean
+  message: string
+  engine: 'ollama' | 'diff-heuristic'
+  summary: string
+}
+
+export interface WorldNamedBeacon {
+  id: string
+  title: string
+  vaultName: string
+  createdAt: string
+}
+
+export interface WorldWorkEventLog {
+  id: string
+  ts: string
+  kind: 'git' | 'task' | 'note' | 'ai'
+  label: string
+  reward: string
+}
+
+export interface WorldProgressSave {
+  version: 1
+  updatedAt: string
+  gitCommitsCount: number
+  tasksCompletedCount: number
+  obsidianNotesSavedCount: number
+  transcriptionsCount: number
+  doclingIngestsCount: number
+  marsColonistsBonus: number
+  marsPropellantBonusTons: number
+  marsFacilityLevels: Record<string, number>
+  mechSyncBonusPct: number
+  mechBonusCores: number
+  cosmosNamedBeacons: WorldNamedBeacon[]
+  recentWorkEvents: WorldWorkEventLog[]
+}
+
+export interface ShortcutAuditInfo {
+  registered: string[]
+  conflicts: string[]
+}
+
+export interface PlainActionOption {
+  id: string
+  titleZh: string
+  descZh: string
+  recommended?: boolean
+  tone?: 'primary' | 'safe' | 'warn' | 'neutral'
+  stepsPreviewZh: string[]
+}
+
+export interface PlainGitFileChangeZh {
+  file: string
+  statusZh: string
+  meaningZh: string
+  group: 'core' | 'config'
+}
+
+export interface PlainGitDiagnosis {
+  repoName: string
+  repoPath: string
+  branch: string
+  isPublicHint?: boolean
+  changesCount: number
+  aheadCount: number
+  behindCount: number
+  coreCount: number
+  configCount: number
+  categorySummaryZh: string
+  headlineZh: string
+  detailExplanationZh: string
+  riskLevel: 'safe' | 'behind-remote' | 'sensitive-blocked' | 'clean'
+  riskLabelZh: string
+  blockedFiles: string[]
+  changedFilesZh: PlainGitFileChangeZh[]
+  suggestedCommitZh: string
+  options: PlainActionOption[]
+}
+
+export interface GuidedGitExecResult {
+  ok: boolean
+  optionId: string
+  headlineZh: string
+  stepsLogZh: string[]
+}
+
+export interface BatchGitPlanItem {
+  repoPath: string
+  optionId: string
+  customCommitZh?: string
+}
+
+export interface BatchGuidedGitResult {
+  ok: boolean
+  totalExecuted: number
+  succeededCount: number
+  headlineZh: string
+  results: Array<{
+    repoName: string
+    repoPath: string
+    ok: boolean
+    headlineZh: string
+    stepsLogZh: string[]
+  }>
+}
+
+export interface IngestDraftPayload {
+  title: string
+  url: string
+  source: string
+  markdownBody: string
+  summary?: string
+  categoryHint?: string
+}
+
+export interface DoclingPreviewResult {
+  ok: boolean
+  canceled?: boolean
+  title: string
+  sourceFileName: string
+  markdownBody: string
+  engine: string
+  detail: string
+}
+
+export interface PlainIngestDiagnosis {
+  itemTitle: string
+  itemUrl: string
+  contentSummaryZh: string
+  duplicateFound: boolean
+  duplicateNotePath?: string
+  duplicateVaultName?: string
+  recommendedVaultPath: string
+  recommendedVaultName: string
+  recommendedFolder: string
+  suggestedTags: string[]
+  reasonZh: string
+  canAutoGitSync: boolean
+  matchedGitRepoName?: string
+  matchedGitRepoPath?: string
+  options: PlainActionOption[]
+}
+
+export interface GuidedIngestExecResult {
+  ok: boolean
+  headlineZh: string
+  detailZh: string
+  vaultName?: string
+  notePath?: string
+  obsidianUri?: string
+  gitSynced?: boolean
+  gitSyncHeadlineZh?: string
+}
+
+export interface VerifiedReferenceLink {
+  title: string
+  url: string
+  publisher: string
+}
+
+export interface CognitiveQuestion {
+  id: string
+  question: string
+  hint: string
+  userAnswer?: string
+  aiFeedback?: string
+}
+
+export interface CognitiveArticle {
+  id: string
+  kind: 'weekly-deep' | 'three-day-curiosity'
+  createdAt: string
+  topicKey: string
+  domainTag: string
+  difficultyLevel: number
+  title: string
+  subtitle: string
+  executiveSummary: string[]
+  shareOneLiner: string
+  sections: Array<{ heading: string; bodyMarkdown: string }>
+  crossDisciplineLinks: string[]
+  openQuestions: CognitiveQuestion[]
+  references: VerifiedReferenceLink[]
+  generatedBy: string
+}
+
+export interface RichKnowledgeCard {
+  id: string
+  bucket: 'trending' | 'daily-radar'
+  sourceLabel: string
+  rawTitle: string
+  zhTitle: string
+  whatItDoesZh: string
+  summaryBulletsZh: string[]
+  keyModulesZh: string[]
+  starsTotal?: number
+  starsDeltaZh?: string
+  language?: string
+  updatedAtZh: string
+  score: number
+  escalated: boolean
+  url: string
+  references: VerifiedReferenceLink[]
+}
+
+export interface CognitiveMemorySummary {
+  exploredTopicsCount: number
+  masteredConcepts: string[]
+  difficultyLevel: number
+  reflectionsCount: number
+  lastWeeklyAt?: string
+  nextWeeklyDueAt: string
+  lastCuriosityAt?: string
+  nextCuriosityDueAt: string
+  lastDailyDigestAt?: string
+  schedulerActive: boolean
+}
+
+export interface CognitiveHubBundle {
+  memory: CognitiveMemorySummary
+  weeklyArticles: CognitiveArticle[]
+  curiosityArticles: CognitiveArticle[]
+  dailyDigestHeadlineZh: string
+  dailyDigestBulletsZh: string[]
+  richTrendingCards: RichKnowledgeCard[]
+  richRadarCards: RichKnowledgeCard[]
+}
+
+export interface LiveWorkflowFileChange {
+  id: string
+  ts: string
+  scope: 'obsidian' | 'repo'
+  ownerName: string
+  relPath: string
+  fullPath: string
+  obsidianUri?: string
+  wordCount: number
+  previewMarkdown: string
+}
+
+export interface LiveBilingualSegment {
+  id: string
+  ts: string
+  sourceText: string
+  zhTranslation: string
+  engine: string
+}
+
+export interface CopilotMirrorSnapshot {
+  updatedAt: string
+  activeProjectName: string
+  agentPulseZh: string
+  recentFileFlows: LiveWorkflowFileChange[]
+  featuredMarkdownTitle: string
+  featuredMarkdownSource: string
+  featuredMarkdownBody: string
+  featuredObsidianUri?: string
+  feishuWikiUrl: string
+  liveSummaryBulletsZh: string[]
+  bilingualSegments: LiveBilingualSegment[]
+}
 
 export interface LayoutInput {
   width: number
@@ -60,9 +394,15 @@ export interface LayoutInput {
   stageViewMode?: StageLayoutPref
   activeStageSlot?: Partial<Record<DeckId, SlotId>>
   activeFocusTool?: FocusToolSlotId
+  row1ViewMode?: RowLayoutPref
+  activeRow1Slot?: Row1SlotId
   utilViewMode?: UtilLayoutPref
   activeUtilSlot?: UtilSlotId
+  row3ViewMode?: RowLayoutPref
+  activeRow3Slot?: Row3SlotId
   sidebarCollapsed?: boolean
+  panoRowWeights?: [number, number, number]
+  commandWidthFrac?: number
 }
 
 export interface LayoutResult {
@@ -89,29 +429,41 @@ export const SLOT_LABELS: Record<SlotId, string> = {
   githubDesktop: 'GitHub Desktop',
   feishuMinutes: '飞书妙记 · 实时转写',
   feishuWiki: '飞书知识库',
-  githubHome: 'GitHub 主页',
-  xList: 'X 关注列表',
-  trending: 'GitHub 飙升仓库',
-  radar: '前沿科技雷达'
+  githubHome: 'GitHub · 我的仓库主页',
+  xList: '破界认知与未知奇闻',
+  trending: 'GitHub 飙升识字卡',
+  radar: '每日前沿速览卡'
 }
 
 export const DECK_LABELS: Record<DeckId, string> = {
   1: 'AI 指挥',
   2: '知识与代码',
-  3: '情报雷达',
-  4: '会议转写'
+  3: '认知与情报',
+  4: '总控联动'
 }
 
 export const PRESET_LABELS: Record<PresetId, string> = {
   default: '全景',
   'focus-code': '专注写代码',
-  meeting: '会议转写'
+  meeting: '🔗 总控联动'
 }
 
 export const THEME_LABELS: Record<ThemeId, string> = {
   'deep-space': '深空舰桥',
-  'holo-blueprint': '全息蓝图',
-  'mars-outpost': '火星基地'
+  'cyber-mech': '机甲纪元',
+  'mars-outpost': '火星殖民'
+}
+
+export const WORLD_LABELS: Record<ObservatoryWorld, string> = {
+  cosmos: '🌌 深空星海',
+  'cyber-mech': '🤖 机甲纪元',
+  'mars-colony': '🚀 火星殖民'
+}
+
+export const TINT_SHIELD_LABELS: Record<TintShieldLevel, string> = {
+  off: '融色:关',
+  soft: '融色:柔光',
+  deep: '融色:深压白'
 }
 
 export const COMPANION_LABELS: Record<CompanionStyle, string> = {
@@ -155,6 +507,7 @@ export interface VpnState {
 export interface RepoStatus {
   name: string
   path: string
+  remoteUrl?: string
   branch?: string
   ahead: number
   behind: number
@@ -180,6 +533,7 @@ export interface ProjectCardData {
   id: string
   name: string
   repoPath: string
+  remoteUrl?: string
   vaultName?: string
   branch?: string
   ahead: number
@@ -211,7 +565,29 @@ export interface IntelBundle {
   trending: IntelItem[]
   radar: IntelItem[]
   updatedAt?: string
+  cachedSources?: string[]
   errors: Record<string, string>
+}
+
+export interface WebSlotNavInfo {
+  canGoBack: boolean
+  canGoForward: boolean
+  loading?: boolean
+  error?: string
+  currentUrl?: string
+  zoomFactor?: number
+  webEnabled?: boolean
+  smartTint?: boolean
+}
+
+export interface AppHealthInfo {
+  id: string
+  label: string
+  slot?: NativeSlotId | 'vpn'
+  exe: string
+  exists: boolean
+  running: boolean
+  detail?: string
 }
 
 export type BoardStatus = 'queued' | 'pasted' | 'running' | 'review' | 'done'
@@ -317,13 +693,19 @@ export interface ShellState {
   stageViewMode: StageLayoutPref
   activeStageSlot: Partial<Record<DeckId, SlotId>>
   activeFocusTool: FocusToolSlotId
+  row1ViewMode: RowLayoutPref
+  activeRow1Slot: Row1SlotId
   utilViewMode: UtilLayoutPref
   activeUtilSlot: UtilSlotId
+  row3ViewMode: RowLayoutPref
+  activeRow3Slot: Row3SlotId
   sidebarCollapsed: boolean
   magnet: MagnetPreview
   magnetTarget: SlotId | null
   hasMaximizedApp: boolean
   observatoryMode: boolean
+  observatoryWorld: ObservatoryWorld
+  tintShield: TintShieldLevel
   hasActivatedDock: boolean
   slotSnapshots: Partial<Record<NativeSlotId, string>>
   slotRepoBindings: Partial<Record<NativeSlotId, string[]>>
@@ -339,6 +721,7 @@ export interface ShellState {
   ensembles: EnsembleDef[]
   noise: NoiseItem[]
   miniSlot: SlotId | null
+  hasSwappedSlots?: boolean
   theme: ThemeId
   fxTier: 'auto' | FxTier
   effectiveFxTier: FxTier
@@ -346,9 +729,19 @@ export interface ShellState {
   effectiveCompanion: EffectiveCompanion
   sound: boolean
   onBattery: boolean
-  webUrls: { feishuWiki: string; githubHome: string; xList: string }
+  webUrls: { feishuWiki: string; githubHome: string; xList: string; minutesUrl?: string }
+  webNavState?: Partial<Record<'feishuWiki' | 'githubHome' | 'xList', WebSlotNavInfo>>
+  appsHealth?: AppHealthInfo[]
   radarSettings: RadarSettings
   obsidianVaults: ObsidianVaultInfo[]
+  customAvatars?: CustomAvatarAssets
+  panoRowWeights?: [number, number, number]
+  commandWidthFrac?: number
+  localAiHealth?: LocalAiEngineHealth
+  worldProgress?: WorldProgressSave
+  shortcutAudit?: ShortcutAuditInfo
+  cognitiveHub?: CognitiveHubBundle
+  copilotMirror?: CopilotMirrorSnapshot
   projectRoot: string
   folderRenamed: boolean
   bridgePort?: number

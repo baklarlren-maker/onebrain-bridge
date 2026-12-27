@@ -5,12 +5,18 @@ import { BootOverlay } from './components/BootOverlay'
 import { BridgeDemoPlayer } from './components/BridgeDemoPlayer'
 import { CosmicHudOverlay } from './components/CosmicHudOverlay'
 import { GitActionModal } from './components/GitActionModal'
-import { GitPopover } from './components/GitPopover'
+import { IngestAdvisorModal } from './components/IngestAdvisorModal'
 import { NoiseDrawer } from './components/NoiseDrawer'
+import { COSMIC_PORTALS } from './components/cosmic/cosmicData'
 import { RightSidebar } from './components/RightSidebar'
 import { SettingsModal } from './components/SettingsModal'
 import { SlotGrid } from './components/SlotGrid'
-import { StarfieldBg } from './components/StarfieldBg'
+import {
+  getCosmicController,
+  getMarsController,
+  getMechController,
+  StarfieldBg
+} from './components/StarfieldBg'
 import { StatusBar } from './components/StatusBar'
 import { TaskConfirmPopover } from './components/TaskConfirmPopover'
 import { TopologyGraph } from './components/TopologyGraph'
@@ -50,6 +56,14 @@ export default function App(): React.ReactElement {
   const setSidebarDrawerOpen = useBridgeStore((s) => s.setSidebarDrawerOpen)
   const demoOpen = useBridgeStore((s) => s.demoOpen)
   const setDemoOpen = useBridgeStore((s) => s.setDemoOpen)
+  const vaultPickerIntel = useBridgeStore((s) => s.vaultPickerIntel)
+  const setVaultPickerIntel = useBridgeStore((s) => s.setVaultPickerIntel)
+  const ingestAdvisorDraft = useBridgeStore((s) => s.ingestAdvisorDraft)
+  const openIngestAdvisor = useBridgeStore((s) => s.openIngestAdvisor)
+  const dispatchPickerIntel = useBridgeStore((s) => s.dispatchPickerIntel)
+  const setDispatchPickerIntel = useBridgeStore((s) => s.setDispatchPickerIntel)
+  const repoBindingSlot = useBridgeStore((s) => s.repoBindingSlot)
+  const setRepoBindingSlot = useBridgeStore((s) => s.setRepoBindingSlot)
   const closeAllOverlays = useBridgeStore((s) => s.closeAllOverlays)
   const hasSidebarRail = useBridgeStore((s) => Boolean(s.state?.layout.regions.sidebarRail))
   const effectiveSidebarDrawer = sidebarDrawerOpen && hasSidebarRail
@@ -62,7 +76,11 @@ export default function App(): React.ReactElement {
     settingsOpen ||
     noiseOpen ||
     effectiveSidebarDrawer ||
-    demoOpen
+    demoOpen ||
+    Boolean(vaultPickerIntel) ||
+    Boolean(ingestAdvisorDraft) ||
+    Boolean(dispatchPickerIntel) ||
+    Boolean(repoBindingSlot)
 
   const prevBootedRef = useRef(false)
 
@@ -84,12 +102,16 @@ export default function App(): React.ReactElement {
     const offCloseOverlays = window.starbridge.onCloseOverlays(() => {
       closeAllOverlays()
     })
+    const offOpenIngest = window.starbridge.onOpenIngestAdvisor((payload) => {
+      openIngestAdvisor(payload)
+    })
     return () => {
       offState()
       offFx()
       offCloseOverlays()
+      offOpenIngest()
     }
-  }, [setShellState, closeAllOverlays])
+  }, [setShellState, closeAllOverlays, openIngestAdvisor])
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
@@ -118,7 +140,11 @@ export default function App(): React.ReactElement {
       )
 
       if (e.key === 'Escape') {
-        if (gitModalRepoPath) setGitModalRepoPath(null)
+        if (ingestAdvisorDraft) openIngestAdvisor(null)
+        else if (vaultPickerIntel) setVaultPickerIntel(null)
+        else if (dispatchPickerIntel) setDispatchPickerIntel(null)
+        else if (repoBindingSlot) setRepoBindingSlot(null)
+        else if (gitModalRepoPath) setGitModalRepoPath(null)
         else if (activeTaskEntryId) setActiveTaskEntryId(null)
         else if (demoOpen) setDemoOpen(false)
         else if (settingsOpen) setSettingsOpen(false)
@@ -126,29 +152,59 @@ export default function App(): React.ReactElement {
         else if (sidebarDrawerOpen) setSidebarDrawerOpen(false)
         else if (noiseOpen) setNoiseOpen(false)
         else if (gitOpen) setGitOpen(false)
-        else if (observatoryMode && hasActivatedDock) void window.starbridge.setObservatoryMode(false)
-        else if (useBridgeStore.getState().state?.popoutSlot) void window.starbridge.popoutPortal(null)
-        else if (useBridgeStore.getState().state?.focus) void window.starbridge.toggleFocus(null)
+        else if (
+          observatoryMode &&
+          useBridgeStore.getState().state?.observatoryWorld === 'cosmos' &&
+          useBridgeStore.getState().cosmicHud?.selectedBody
+        ) {
+          getCosmicController()?.selectBody(null)
+        } else if (
+          observatoryMode &&
+          useBridgeStore.getState().state?.observatoryWorld === 'cyber-mech' &&
+          useBridgeStore.getState().mechHud?.selectedBay
+        ) {
+          getMechController()?.selectBay(null)
+        } else if (
+          observatoryMode &&
+          useBridgeStore.getState().state?.observatoryWorld === 'mars-colony' &&
+          useBridgeStore.getState().marsHud?.selectedFacility
+        ) {
+          getMarsController()?.selectFacility(null)
+        } else if (observatoryMode && hasActivatedDock) {
+          void window.starbridge.setObservatoryMode(false)
+        } else if (useBridgeStore.getState().state?.popoutSlot) {
+          void window.starbridge.popoutPortal(null)
+        } else if (useBridgeStore.getState().state?.focus) {
+          void window.starbridge.toggleFocus(null)
+        }
         return
       }
 
-      if (
-        !inEditable &&
-        !anyModalOpen &&
-        !e.ctrlKey &&
-        !e.altKey &&
-        !e.metaKey &&
-        !e.shiftKey &&
-        useBridgeStore.getState().state?.mode === 'deck' &&
-        ['1', '2', '3', '4'].includes(e.key)
-      ) {
-        void window.starbridge.setDeck(Number(e.key) as DeckId)
+      if (!inEditable && !anyModalOpen && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+        const curState = useBridgeStore.getState().state
+        const curHud = useBridgeStore.getState().cosmicHud
+        if (observatoryMode && (curState?.mode !== 'deck' || curHud?.followDeck === false)) {
+          const portalKeys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=']
+          const pIdx = portalKeys.indexOf(e.key)
+          if (pIdx >= 0 && COSMIC_PORTALS[pIdx]) {
+            playSfx('click', curState?.sound ?? true)
+            getCosmicController()?.jumpToPortal(COSMIC_PORTALS[pIdx].id)
+            return
+          }
+        }
+        if (curState?.mode === 'deck' && ['1', '2', '3', '4'].includes(e.key)) {
+          void window.starbridge.setDeck(Number(e.key) as DeckId)
+        }
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [
     anyModalOpen,
+    vaultPickerIntel,
+    ingestAdvisorDraft,
+    dispatchPickerIntel,
+    repoBindingSlot,
     gitModalRepoPath,
     activeTaskEntryId,
     demoOpen,
@@ -159,6 +215,10 @@ export default function App(): React.ReactElement {
     gitOpen,
     observatoryMode,
     hasActivatedDock,
+    setVaultPickerIntel,
+    openIngestAdvisor,
+    setDispatchPickerIntel,
+    setRepoBindingSlot,
     setGitModalRepoPath,
     setActiveTaskEntryId,
     setDemoOpen,
@@ -177,7 +237,7 @@ export default function App(): React.ReactElement {
     return (
       <div className="hud-root" style={{ display: 'grid', placeItems: 'center' }}>
         <div style={{ color: 'var(--accent)', fontFamily: 'var(--font-mono)' }}>
-          正在初始化星桥深空舰桥 v4.6...
+          正在初始化星桥深空舰桥 v4.8...
         </div>
       </div>
     )
@@ -207,9 +267,9 @@ export default function App(): React.ReactElement {
       <RightSidebar />
       {statusRect && <StatusBar rect={statusRect} />}
 
-      {gitOpen && <GitPopover />}
       {noiseOpen && <NoiseDrawer />}
       <GitActionModal />
+      <IngestAdvisorModal />
       <TaskConfirmPopover />
 
       {settingsOpen && (
@@ -221,7 +281,7 @@ export default function App(): React.ReactElement {
           <div className="modal-card topo-modal-card" onClick={(e) => e.stopPropagation()}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
               <strong style={{ color: 'var(--accent)', fontSize: 14 }}>
-                ✦ 星桥全链路力导向拓扑图（METR 编队边捆绑视图）
+                ✦ 星桥全链路五层语义星图（L1 指挥中枢 → L5 全部主力仓库 · 双击节点自动放大对应框）
               </strong>
               <button className="hud-btn" onClick={() => setTopoExpanded(false)}>
                 关闭 (Esc)

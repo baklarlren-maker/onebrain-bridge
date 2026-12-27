@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AppEntry } from '../src/main/config'
-import { matchWindowsToSlots } from '../src/main/dock/engine'
+import { DockEngine, matchWindowsToSlots } from '../src/main/dock/engine'
 import type { NativeWindowInfo } from '../src/main/dock/win32'
 
 const mkWin = (partial: Partial<NativeWindowInfo>): NativeWindowInfo => ({
@@ -70,5 +70,48 @@ describe('dock/engine（多窗口匹配与防重分配）', () => {
     const matched = matchWindowsToSlots(wins, apps, { command: 301, antigravity2: 302 })
     expect(matched.command?.hwnd).toBe(301)
     expect(matched.antigravity2?.hwnd).toBe(302)
+  })
+
+  it('配置 titleIncludes 时按标题子串精准分槽（防止同进程浏览器/PWA 串槽）', () => {
+    const pwaApps: Record<string, AppEntry> = {
+      gemini: {
+        label: 'Gemini',
+        exe: '',
+        processNames: ['chrome'],
+        titleIncludes: ['gemini'],
+        slot: 'gemini',
+        autoLaunch: false
+      },
+      doubao: {
+        label: '豆包',
+        exe: '',
+        processNames: ['chrome'],
+        titleIncludes: ['豆包', 'doubao'],
+        slot: 'doubao',
+        autoLaunch: false
+      }
+    }
+    const wins = [
+      mkWin({ hwnd: 401, processName: 'chrome', title: 'GitHub - Explore' }),
+      mkWin({ hwnd: 402, processName: 'chrome', title: '豆包 AI 工作台' }),
+      mkWin({ hwnd: 403, processName: 'chrome', title: 'Google Gemini Pro' })
+    ]
+    const matched = matchWindowsToSlots(wins, pwaApps)
+    expect(matched.doubao?.hwnd).toBe(402)
+    expect(matched.gemini?.hwnd).toBe(403)
+  })
+
+  it('DockEngine.focusSlot 对后台 portal 或无可见目标的槽位严格返回 false，绝不越界置前', () => {
+    const engine = new DockEngine()
+    const internal = engine as unknown as {
+      managed: Map<string, { slot: string; hwnd: number; attach: string }>
+    }
+    internal.managed.set('githubDesktop', {
+      slot: 'githubDesktop',
+      hwnd: 99999999,
+      attach: 'portal'
+    })
+    expect(engine.focusSlot('githubDesktop')).toBe(false)
+    expect(engine.findForegroundPortalSlot(0)).toBeNull()
   })
 })

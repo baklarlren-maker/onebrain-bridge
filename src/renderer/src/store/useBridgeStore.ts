@@ -1,6 +1,8 @@
 import { create } from 'zustand'
-import type { ShellState } from '@shared/types'
+import type { IngestDraftPayload, IntelItem, NativeSlotId, ShellState } from '@shared/types'
 import type { CosmicHudSnapshot } from '../components/cosmic/cosmicEngine'
+import type { MechHudSnapshot } from '../components/cosmic/mechWorldEngine'
+import type { MarsHudSnapshot } from '../components/cosmic/marsColonyEngine'
 
 const SLICE_KEYS = [
   'layout',
@@ -15,6 +17,8 @@ const SLICE_KEYS = [
   'noise',
   'boot',
   'webUrls',
+  'webNavState',
+  'appsHealth',
   'radarSettings',
   'obsidianVaults',
   'slotSnapshots',
@@ -78,8 +82,15 @@ interface BridgeUiStore {
   noiseOpen: boolean
   sidebarDrawerOpen: boolean
   demoOpen: boolean
+  vaultPickerIntel: IntelItem | null
+  ingestAdvisorDraft: IngestDraftPayload | null
+  dispatchPickerIntel: IntelItem | null
+  repoBindingSlot: NativeSlotId | null
   pureStargaze: boolean
+  beaconCollapsed: boolean
   cosmicHud: CosmicHudSnapshot | null
+  mechHud: MechHudSnapshot | null
+  marsHud: MarsHudSnapshot | null
   projTab: 'projects' | 'board'
   guideTab: 'topo' | 'guide'
   selectedEnsembleNode: string | null
@@ -95,8 +106,15 @@ interface BridgeUiStore {
   setNoiseOpen: (v: boolean) => void
   setSidebarDrawerOpen: (v: boolean) => void
   setDemoOpen: (v: boolean) => void
+  setVaultPickerIntel: (item: IntelItem | null) => void
+  openIngestAdvisor: (draft: IngestDraftPayload | null) => void
+  setDispatchPickerIntel: (item: IntelItem | null) => void
+  setRepoBindingSlot: (slot: NativeSlotId | null) => void
   setPureStargaze: (v: boolean) => void
+  setBeaconCollapsed: (v: boolean) => void
   setCosmicHud: (snap: CosmicHudSnapshot) => void
+  setMechHud: (snap: MechHudSnapshot) => void
+  setMarsHud: (snap: MarsHudSnapshot) => void
   closeAllOverlays: () => void
   setProjTab: (tab: 'projects' | 'board') => void
   setGuideTab: (tab: 'topo' | 'guide') => void
@@ -118,8 +136,15 @@ export const useBridgeStore = create<BridgeUiStore>((set) => ({
   noiseOpen: false,
   sidebarDrawerOpen: false,
   demoOpen: false,
+  vaultPickerIntel: null,
+  ingestAdvisorDraft: null,
+  dispatchPickerIntel: null,
+  repoBindingSlot: null,
   pureStargaze: false,
+  beaconCollapsed: false,
   cosmicHud: null,
+  mechHud: null,
+  marsHud: null,
   projTab: 'projects',
   guideTab: 'topo',
   selectedEnsembleNode: null,
@@ -147,8 +172,28 @@ export const useBridgeStore = create<BridgeUiStore>((set) => ({
   setNoiseOpen: (v) => set({ noiseOpen: v }),
   setSidebarDrawerOpen: (v) => set({ sidebarDrawerOpen: v }),
   setDemoOpen: (v) => set({ demoOpen: v }),
+  setVaultPickerIntel: (item) =>
+    set({
+      vaultPickerIntel: null,
+      ingestAdvisorDraft: item
+        ? {
+            title: item.title,
+            url: item.url,
+            source: item.source,
+            markdownBody: item.summary || item.meta || item.title,
+            summary: item.summary,
+            categoryHint: item.source
+          }
+        : null
+    }),
+  openIngestAdvisor: (draft) => set({ ingestAdvisorDraft: draft, vaultPickerIntel: null }),
+  setDispatchPickerIntel: (item) => set({ dispatchPickerIntel: item }),
+  setRepoBindingSlot: (slot) => set({ repoBindingSlot: slot }),
   setPureStargaze: (v) => set({ pureStargaze: v }),
+  setBeaconCollapsed: (v) => set({ beaconCollapsed: v }),
   setCosmicHud: (snap) => set({ cosmicHud: snap }),
+  setMechHud: (snap) => set({ mechHud: snap }),
+  setMarsHud: (snap) => set({ marsHud: snap }),
   closeAllOverlays: () =>
     set({
       gitOpen: false,
@@ -158,7 +203,11 @@ export const useBridgeStore = create<BridgeUiStore>((set) => ({
       settingsOpen: false,
       noiseOpen: false,
       sidebarDrawerOpen: false,
-      demoOpen: false
+      demoOpen: false,
+      vaultPickerIntel: null,
+      ingestAdvisorDraft: null,
+      dispatchPickerIntel: null,
+      repoBindingSlot: null
     }),
   setProjTab: (tab) => set({ projTab: tab }),
   setGuideTab: (tab) => set({ guideTab: tab }),

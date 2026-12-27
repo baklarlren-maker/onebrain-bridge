@@ -182,6 +182,79 @@ export function rankAndFilterIntel(
 const MAX_HTTP_BYTES = 2 * 1024 * 1024
 let cachedProxy: { value: { host: string; port: number } | null; checkedAt: number } | null = null
 
+/** 通用异步并发限制器（防止瞬间十几路 HTTPS CONNECT 冲垮本地独立代理端口） */
+export function createConcurrencyLimiter(maxConcurrent = 4): <T>(fn: () => Promise<T>) => Promise<T> {
+  const limit = Math.max(1, Math.floor(maxConcurrent))
+  let active = 0
+  const queue: Array<() => void> = []
+
+  const next = (): void => {
+    while (active < limit && queue.length > 0) {
+      const job = queue.shift()
+      if (job) {
+        active += 1
+        job()
+      }
+    }
+  }
+
+  return <T>(fn: () => Promise<T>): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      queue.push(() => {
+        Promise.resolve()
+          .then(fn)
+          .then(resolve, reject)
+          .finally(() => {
+            active -= 1
+            next()
+          })
+      })
+      next()
+    })
+}
+
+const limitOutboundHttp = createConcurrencyLimiter(4)
+
+export interface PersistedIntelCache {
+  updatedAt?: string
+  sources: Partial<Record<IntelSourceKind, IntelItem[]>>
+}
+
+function intelCacheFilePath(rootDir: string): string {
+  return path.join(rootDir, '.starbridge-state', 'intel-cache.json')
+}
+
+export function loadIntelCache(rootDir: string): PersistedIntelCache {
+  const safe = readJsonSafe<PersistedIntelCache>(intelCacheFilePath(rootDir), { sources: {} })
+  return safe.value && typeof safe.value === 'object' && safe.value.sources
+    ? safe.value
+    : { sources: {} }
+}
+
+export function saveIntelCache(rootDir: string, cache: PersistedIntelCache): void {
+  writeJsonAtomic(intelCacheFilePath(rootDir), cache)
+}
+
+/** 冷启动 0ms 预热最近一次持久化的真实情报缓存，后台并发刷新完成后平滑替换 */
+export function loadCachedIntelBundle(rootDir: string): IntelBundle {
+  const cache = loadIntelCache(rootDir)
+  const trending = [
+    ...(cache.sources.trending ?? []),
+    ...(cache.sources['github-rising'] ?? [])
+  ].sort((a, b) => b.score - a.score)
+  const radar = [
+    ...(cache.sources.hn ?? []),
+    ...(cache.sources.hf ?? []),
+    ...(cache.sources.arxiv ?? [])
+  ].sort((a, b) => b.score - a.score)
+  return {
+    trending,
+    radar,
+    updatedAt: cache.updatedAt,
+    errors: {}
+  }
+}
+
 export function sanitizeHttpUrl(raw?: string): string | null {
   if (!raw || typeof raw !== 'string') return null
   try {
@@ -242,8 +315,8 @@ async function findLocalProxy(): Promise<{ host: string; port: number } | null> 
   return null
 }
 
-/** 通过本地 HTTP CONNECT 代理（或直连）抓取文本，全链路绑定 socket/tls error 防崩 + 2MB 响应上限 */
-export async function fetchText(
+/** 通过本地 HTTP CONNECT 代理（或直连）单次抓取文本，全链路绑定 socket/tls error 防崩 + 2MB 响应上限 */
+async function fetchTextOnce(
   urlStr: string,
   headers: Record<string, string> = {},
   timeoutMs = 10000
@@ -447,6 +520,25 @@ export async function fetchText(
     })
     connectReq.on('error', fail)
     connectReq.end()
+  })
+}
+
+/** 受控并发（<=4 路）+ 自动单次退避重试抓取（代理端口切换或偶发抖动时自动刷新代理缓存重连） */
+export async function fetchText(
+  urlStr: string,
+  headers: Record<string, string> = {},
+  timeoutMs = 10000
+): Promise<string> {
+  return limitOutboundHttp(async () => {
+    try {
+      return await fetchTextOnce(urlStr, headers, timeoutMs)
+    } catch (firstErr) {
+      cachedProxy = null
+      await new Promise((r) => setTimeout(r, 350))
+      return await fetchTextOnce(urlStr, headers, timeoutMs).catch(() => {
+        throw firstErr
+      })
+    }
   })
 }
 
@@ -737,22 +829,69 @@ export async function fetchAllIntel(
     }
   }
 
+  let trendingRanked = rankAndFilterIntel(
+    trendingRaw,
+    manifest.keywords,
+    manifest.escalateThreshold,
+    manifest.maxEscalated,
+    trendingHeat
+  )
+  let radarRanked = rankAndFilterIntel(
+    radarRaw,
+    manifest.keywords,
+    manifest.escalateThreshold,
+    manifest.maxEscalated,
+    radarHeat
+  )
+
+  // 7. 持久化分源本地缓存：抓取成功时更新缓存；单源偶发挂断时无缝回退至最近一次真实缓存并标注
+  const prevCache = loadIntelCache(rootDir)
+  const nextSources: Partial<Record<IntelSourceKind, IntelItem[]>> = { ...prevCache.sources }
+  const cachedSources: string[] = []
+
+  const syncOrFallback = (
+    source: IntelSourceKind,
+    bucket: 'trending' | 'radar',
+    errKey?: string
+  ): void => {
+    const currentList = bucket === 'trending' ? trendingRanked : radarRanked
+    const freshOfSource = currentList.filter((x) => x.source === source)
+    if (freshOfSource.length > 0) {
+      nextSources[source] = freshOfSource.slice(0, 15)
+      return
+    }
+    const cachedList = prevCache.sources[source]
+    if (errKey && errors[errKey] && Array.isArray(cachedList) && cachedList.length > 0) {
+      const tagged = cachedList.map((it) => ({
+        ...it,
+        meta: it.meta?.includes('离线缓存') ? it.meta : `${it.meta ?? it.source} · 离线缓存`
+      }))
+      if (bucket === 'trending') {
+        trendingRanked = [...trendingRanked, ...tagged].sort((a, b) => b.score - a.score)
+      } else {
+        radarRanked = [...radarRanked, ...tagged].sort((a, b) => b.score - a.score)
+      }
+      cachedSources.push(source)
+    }
+  }
+
+  syncOrFallback('trending', 'trending', 'trending')
+  syncOrFallback('github-rising', 'trending', 'githubRising')
+  if (manifest.sources.hackerNews?.enabled) syncOrFallback('hn', 'radar', 'hn')
+  if (manifest.sources.huggingFaceDailyPapers?.enabled) syncOrFallback('hf', 'radar', 'hf')
+  if (manifest.sources.arxiv?.enabled) syncOrFallback('arxiv', 'radar', 'arxiv')
+
+  try {
+    saveIntelCache(rootDir, { updatedAt: fetchedAt, sources: nextSources })
+  } catch {
+    // ignore read-only / temp dir cache write error
+  }
+
   return {
-    trending: rankAndFilterIntel(
-      trendingRaw,
-      manifest.keywords,
-      manifest.escalateThreshold,
-      manifest.maxEscalated,
-      trendingHeat
-    ),
-    radar: rankAndFilterIntel(
-      radarRaw,
-      manifest.keywords,
-      manifest.escalateThreshold,
-      manifest.maxEscalated,
-      radarHeat
-    ),
+    trending: trendingRanked,
+    radar: radarRanked,
     updatedAt: fetchedAt,
+    cachedSources: cachedSources.length > 0 ? cachedSources : undefined,
     errors
   }
 }

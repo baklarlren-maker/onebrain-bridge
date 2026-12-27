@@ -4,11 +4,13 @@ import {
   COMPANION_LABELS,
   PRESET_LABELS,
   THEME_LABELS,
+  TINT_SHIELD_LABELS,
   type CompanionStyle,
   type FxTier,
   type PresetId,
   type Rect,
-  type ThemeId
+  type ThemeId,
+  type TintShieldLevel
 } from '@shared/types'
 import { useBridgeStore } from '../store/useBridgeStore'
 import { playSfx } from '../sound'
@@ -21,9 +23,11 @@ export const StatusBar: React.FC<Props> = React.memo(({ rect }) => {
   const vpn = useBridgeStore((s) => s.state?.vpn)
   const repos = useBridgeStore((s) => s.state?.repos ?? [])
   const board = useBridgeStore((s) => s.state?.board ?? [])
+  const intel = useBridgeStore((s) => s.state?.intel)
   const noiseCount = useBridgeStore((s) => s.state?.noise.length ?? 0)
   const preset = useBridgeStore((s) => s.state?.preset ?? 'default')
   const theme = useBridgeStore((s) => s.state?.theme ?? 'deep-space')
+  const tintShield = useBridgeStore((s) => s.state?.tintShield ?? 'off')
   const fxTier = useBridgeStore((s) => s.state?.fxTier ?? 'auto')
   const effectiveFxTier = useBridgeStore((s) => s.state?.effectiveFxTier ?? 'high')
   const companionStyle = useBridgeStore((s) => s.state?.companionStyle ?? 'auto')
@@ -38,6 +42,8 @@ export const StatusBar: React.FC<Props> = React.memo(({ rect }) => {
   const noiseOpen = useBridgeStore((s) => s.noiseOpen)
   const setNoiseOpen = useBridgeStore((s) => s.setNoiseOpen)
   const setActiveTaskEntryId = useBridgeStore((s) => s.setActiveTaskEntryId)
+  const setGitModalRepoPath = useBridgeStore((s) => s.setGitModalRepoPath)
+  const openIngestAdvisor = useBridgeStore((s) => s.openIngestAdvisor)
   const flashToast = useBridgeStore((s) => s.flashToast)
 
   const gitSummary = useMemo(
@@ -55,6 +61,59 @@ export const StatusBar: React.FC<Props> = React.memo(({ rect }) => {
 
   const openTasks = useMemo(() => board.filter((b) => b.status !== 'done').slice(0, 12), [board])
 
+  const ambientFeed = useMemo(() => {
+    const pills: Array<{
+      id: string
+      badge: string
+      badgeClass: string
+      label: string
+      onClick: () => void
+    }> = []
+
+    for (const r of repos) {
+      const parts = [
+        r.behind > 0 ? `${r.behind}版待拉回` : '',
+        r.changes > 0 ? `${r.changes}处待存档` : '',
+        r.ahead > 0 ? `${r.ahead}版待传云端` : ''
+      ].filter(Boolean)
+      const hasPending = parts.length > 0
+      pills.push({
+        id: `repo:${r.path}`,
+        badge: hasPending ? '待同步' : '已同步',
+        badgeClass: r.behind > 0 ? 's-queued' : hasPending ? 's-review' : 's-done',
+        label: `${r.name} ${hasPending ? parts.join(' · ') : '✓本机与云端一致'}`,
+        onClick: () => setGitModalRepoPath(r.path)
+      })
+    }
+
+    const doneRecent = board.filter((b) => b.status === 'done').slice(0, 3)
+    for (const b of doneRecent) {
+      pills.push({
+        id: `done:${b.id}`,
+        badge: '已结案',
+        badgeClass: 's-done',
+        label: `${b.from}→${b.to} · ${b.title ?? b.text.slice(0, 28)}`,
+        onClick: () => setActiveTaskEntryId(b.id)
+      })
+    }
+
+    const hotIntel = [
+      ...(intel?.trending.filter((x) => x.escalated).slice(0, 2) ?? []),
+      ...(intel?.radar.filter((x) => x.escalated).slice(0, 3) ?? [])
+    ]
+    for (const it of hotIntel) {
+      pills.push({
+        id: `intel:${it.id}`,
+        badge: `🔥${it.score}分`,
+        badgeClass: 's-running',
+        label: it.title,
+        onClick: () => void window.starbridge.openPathExternal(it.url)
+      })
+    }
+
+    return pills
+  }, [repos, board, intel, setGitModalRepoPath, setActiveTaskEntryId])
+
   if (!vpn) return null
 
   return (
@@ -64,8 +123,19 @@ export const StatusBar: React.FC<Props> = React.memo(({ rect }) => {
     >
       <button
         className="status-pill"
-        onClick={() => void window.starbridge.reconnectVpn()}
-        title="点击检查 / 重连英国节点（兼容 7890 系统代理）"
+        onClick={async () => {
+          playSfx('click', sound)
+          flashToast('正在实测本地代理外网连通延迟...')
+          const res = await window.starbridge.probeVpn('probe')
+          flashToast(res.detail)
+        }}
+        onContextMenu={async (e) => {
+          e.preventDefault()
+          playSfx('click', sound)
+          const res = await window.starbridge.probeVpn('wake')
+          flashToast(res.detail)
+        }}
+        title="左键：实测当前系统代理 / VPN 外网连通延迟并刷新端口｜右键：一键唤起或置前代理客户端窗口"
       >
         <span
           className={`led ${
@@ -74,21 +144,45 @@ export const StatusBar: React.FC<Props> = React.memo(({ rect }) => {
         />
         <span>VPN</span>
         <span className="mono">
-          {vpn.node ? `${vpn.node}${vpn.delay ? ` ${vpn.delay}ms` : ''}` : vpn.detail ?? '未连接'}
+          {vpn.node ? `${vpn.node}${vpn.delay ? ` · ${vpn.delay}ms` : ''}` : vpn.detail ?? '未连接'}
         </span>
       </button>
 
       <button
         className={`status-pill ${gitOpen ? 'active' : ''}`}
+        title="点击打开「全仓中文同步总参谋 & 逐仓闯关向导」：大白话看懂改了什么、选推荐方案、一键自动执行"
         onClick={() => {
           setNoiseOpen(false)
           setGitOpen(!gitOpen)
         }}
       >
-        <span>Git</span>
-        <span className="mono">
-          ↑{gitSummary.ahead} ↓{gitSummary.behind} ✎{gitSummary.changes}
+        <span>
+          {gitSummary.changes === 0 && gitSummary.ahead === 0 && gitSummary.behind === 0
+            ? `🟢 版本同步：${repos.length}仓全部一致`
+            : `🧭 版本同步：${[
+                gitSummary.behind > 0 ? `${gitSummary.behind}版待拉` : '',
+                gitSummary.changes > 0 ? `${gitSummary.changes}处待存` : '',
+                gitSummary.ahead > 0 ? `${gitSummary.ahead}版待传` : ''
+              ]
+                .filter(Boolean)
+                .join(' · ')}`}
         </span>
+      </button>
+
+      <button
+        className="status-pill"
+        title="打开统一「智能入库判断舱」：导入 PDF/Word/Excel 文档或剪贴板内容，自动跨 8 库查重、推荐目录并可顺手同步 GitHub"
+        onClick={() => {
+          playSfx('click', sound)
+          openIngestAdvisor({
+            title: '',
+            url: 'local://starbridge-note',
+            source: '底栏智能入库',
+            markdownBody: ''
+          })
+        }}
+      >
+        <span>📥 智能入库</span>
       </button>
 
       <button className="status-pill" onClick={() => void window.starbridge.openMinutes()}>
@@ -119,23 +213,52 @@ export const StatusBar: React.FC<Props> = React.memo(({ rect }) => {
         ))}
       </div>
 
-      {/* 附件 2 升级：三套视觉主题整合为 1 个紧凑下拉选框，净省 ~135px 空间让给任务滚动确认条 */}
+      {/* 三套完整差异化视觉主题（深空舰桥 / 机甲纪元 / 火星殖民）+ 全域融色护盾 + 一键外部软件深色统一 */}
       <select
         className="hud-select"
         aria-label="切换舰桥主题"
-        title="切换视觉语言主题（深空舰桥 / 全息蓝图 / 火星基地）"
+        title="切换全域视觉语言主题（深空舰桥 / 机甲纪元 / 火星殖民），自动联动 Win11 窗口发光边框、网页皮肤与对应交互世界"
         value={theme}
         onChange={(e) => {
           playSfx('click', sound)
           void window.starbridge.setTheme(e.target.value as ThemeId)
         }}
       >
-        {(['deep-space', 'holo-blueprint', 'mars-outpost'] as ThemeId[]).map((t) => (
+        {(['deep-space', 'cyber-mech', 'mars-outpost'] as ThemeId[]).map((t) => (
           <option key={t} value={t}>
             主题:{THEME_LABELS[t]}
           </option>
         ))}
       </select>
+
+      <select
+        className="hud-select"
+        aria-label="切换全域融色滤光罩"
+        title="0延迟点击穿透主题融色滤光罩：柔化反重力/飞书等亮白窗口刺眼反差，统一全屏座舱色调"
+        value={tintShield}
+        onChange={(e) => {
+          playSfx('click', sound)
+          void window.starbridge.setTintShield(e.target.value as TintShieldLevel)
+        }}
+      >
+        {(['off', 'soft', 'deep'] as TintShieldLevel[]).map((lv) => (
+          <option key={lv} value={lv}>
+            🛡 {TINT_SHIELD_LABELS[lv]}
+          </option>
+        ))}
+      </select>
+
+      <button
+        className="hud-btn"
+        title="一键将本机 Obsidian (8库) 与反重力编辑器同步为原生深色底，并提示飞书深色快捷键"
+        onClick={async () => {
+          playSfx('click', sound)
+          const res = await window.starbridge.syncExternalDarkTheme()
+          flashToast(res.detail)
+        }}
+      >
+        🌗 深色统一
+      </button>
 
       {/* 双风格伴飞指针切换 */}
       <select
@@ -214,6 +337,30 @@ export const StatusBar: React.FC<Props> = React.memo(({ rect }) => {
                     <span className="status-task-title">
                       {item.title ?? item.text.slice(0, 32)}
                     </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </>
+        ) : ambientFeed.length > 0 ? (
+          <>
+            <span className="status-clear-tag" title={tagline}>
+              ✓ 待办清零
+            </span>
+            <div className="status-task-marquee" title="悬停暂停；点击任一仓库弹出 Git 面板，点击情报直达原文">
+              <div className={`status-task-track ${ambientFeed.length <= 1 ? 'single' : ''}`}>
+                {(ambientFeed.length > 1 ? [...ambientFeed, ...ambientFeed] : ambientFeed).map((pill, idx) => (
+                  <button
+                    key={`${pill.id}-${idx}`}
+                    className="status-task-chip"
+                    tabIndex={-1}
+                    onClick={() => {
+                      playSfx('click', sound)
+                      pill.onClick()
+                    }}
+                  >
+                    <span className={`board-status-badge ${pill.badgeClass}`}>{pill.badge}</span>
+                    <span className="status-task-title">{pill.label}</span>
                   </button>
                 ))}
               </div>

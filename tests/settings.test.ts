@@ -2,9 +2,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { saveLocalRepos } from '../src/main/config'
+import { saveLocalRepos, saveLocalWebUrls } from '../src/main/config'
 import { loadRadarManifest, readRadarSettings, saveRadarSettings } from '../src/main/intel/fetcher'
-import { discoverObsidianVaults } from '../src/main/obsidian'
+import { buildObsidianFileUri, discoverObsidianVaults, saveIntelNoteToVault } from '../src/main/obsidian'
 
 describe('settings（雷达本地覆盖 / 子项目顺序持久化 / Obsidian 多库自动发现）', () => {
   it('saveRadarSettings 写入本地覆盖文件并自动合并到 loadRadarManifest', () => {
@@ -72,6 +72,43 @@ describe('settings（雷达本地覆盖 / 子项目顺序持久化 / Obsidian �
       )
       const vaults = discoverObsidianVaults(['D:\\OneBrain', 'D:\\demo\\studio-vault'], tmp)
       expect(vaults.map((v) => v.name)).toEqual(['OneBrain', 'studio-vault', 'notes'])
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('saveLocalWebUrls 原子持久化全套网页与妙记 URL，saveIntelNoteToVault 生成标准 Frontmatter 与 obsidian:// 直达链接', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-web-obs-'))
+    try {
+      saveLocalWebUrls(
+        tmp,
+        {
+          feishuWiki: 'https://example.feishu.cn/wiki',
+          githubHome: 'https://github.com/trending',
+          xList: 'https://x.com/i/lists/12345',
+          minutesUrl: 'https://example.feishu.cn/minutes/home'
+        },
+        'TEST-HOST'
+      )
+      const savedCfg = JSON.parse(fs.readFileSync(path.join(tmp, 'config.local.json'), 'utf-8'))
+      expect(savedCfg.web.xList).toBe('https://x.com/i/lists/12345')
+      expect(savedCfg.apps.feishu.minutesUrl).toBe('https://example.feishu.cn/minutes/home')
+
+      const vaultDir = path.join(tmp, 'ResearchVault')
+      fs.mkdirSync(path.join(vaultDir, '00-Inbox'), { recursive: true })
+      const noteRes = saveIntelNoteToVault(vaultDir, {
+        title: 'owner/star-engine: 12-Scale Wormhole Visualizer',
+        url: 'https://github.com/owner/star-engine',
+        source: 'GH Trending',
+        summary: 'Zero-WebGL Canvas 2D space engine',
+        score: 92
+      })
+      expect(noteRes.ok).toBe(true)
+      expect(noteRes.inboxFolder).toBe('00-Inbox')
+      expect(noteRes.obsidianUri).toBe(buildObsidianFileUri('ResearchVault', noteRes.relPath!))
+      const md = fs.readFileSync(noteRes.notePath!, 'utf-8')
+      expect(md).toContain('url: "https://github.com/owner/star-engine"')
+      expect(md).toContain('Zero-WebGL Canvas 2D space engine')
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true })
     }

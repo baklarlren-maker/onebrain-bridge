@@ -2,16 +2,24 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { readJsonSafe, writeJsonAtomic } from './persistence'
-import type {
-  CompanionStyle,
-  DeckId,
-  FocusToolSlotId,
-  LayoutMode,
-  NativeSlotId,
-  PresetId,
-  StageLayoutPref,
-  UtilLayoutPref,
-  UtilSlotId
+import {
+  normalizeThemeId,
+  type CompanionStyle,
+  type DeckId,
+  type FocusToolSlotId,
+  type LayoutMode,
+  type LegacyThemeId,
+  type NativeSlotId,
+  type ObservatoryWorld,
+  type PresetId,
+  type Row1SlotId,
+  type Row3SlotId,
+  type RowLayoutPref,
+  type StageLayoutPref,
+  type ThemeId,
+  type TintShieldLevel,
+  type UtilLayoutPref,
+  type UtilSlotId
 } from '../shared/types'
 
 export interface AppEntry {
@@ -19,6 +27,7 @@ export interface AppEntry {
   exe: string
   args?: string[]
   processNames: string[]
+  titleIncludes?: string[]
   slot: NativeSlotId
   windowIndex?: number
   autoLaunch: boolean
@@ -53,7 +62,7 @@ export interface UiConfig {
   panoramaMinWidth: number
   defaultDeck: DeckId
   defaultPreset: PresetId
-  theme: 'deep-space' | 'holo-blueprint' | 'mars-outpost'
+  theme: ThemeId
   fxTier: 'auto' | 'high' | 'mid' | 'low'
   sound: boolean
 }
@@ -80,16 +89,25 @@ export interface PersistedLayoutPrefs {
   modeOverride?: 'auto' | LayoutMode
   stageViewMode?: StageLayoutPref
   activeFocusTool?: FocusToolSlotId
+  row1ViewMode?: RowLayoutPref
+  activeRow1Slot?: Row1SlotId
   utilViewMode?: UtilLayoutPref
   activeUtilSlot?: UtilSlotId
+  row3ViewMode?: RowLayoutPref
+  activeRow3Slot?: Row3SlotId
   sidebarCollapsed?: boolean
   pillPos?: { x: number; y: number }
   slotRepoBindings?: Partial<Record<NativeSlotId, string[]>>
-  theme?: UiConfig['theme']
+  theme?: LegacyThemeId
+  observatoryWorld?: ObservatoryWorld
+  tintShield?: TintShieldLevel
+  tintShieldExplicit?: boolean
   fxTier?: UiConfig['fxTier']
   companionStyle?: CompanionStyle
   sound?: boolean
   xListUrl?: string
+  panoRowWeights?: [number, number, number]
+  commandWidthFrac?: number
 }
 
 export function expandEnvVars(value: string, env: NodeJS.ProcessEnv = process.env): string {
@@ -132,14 +150,22 @@ export function resolveConfigFile(rootDir: string, hostname = os.hostname()): {
   return { filePath: path.join(rootDir, 'config.example.json'), isExampleFallback: true }
 }
 
-export function loadConfig(rootDir: string, hostname = os.hostname()): LoadedConfig {
+export function loadConfig(
+  rootDir: string,
+  hostname = os.hostname(),
+  overrideFilePath?: string
+): LoadedConfig {
   const examplePath = path.join(rootDir, 'config.example.json')
   const base = JSON.parse(fs.readFileSync(examplePath, 'utf-8')) as BridgeConfig
-  const { filePath, isExampleFallback } = resolveConfigFile(rootDir, hostname)
+  const resolved =
+    overrideFilePath && fs.existsSync(overrideFilePath)
+      ? { filePath: path.resolve(overrideFilePath), isExampleFallback: false }
+      : resolveConfigFile(rootDir, hostname)
+  const { filePath, isExampleFallback } = resolved
   let merged = base
   if (!isExampleFallback) {
     const safe = readJsonSafe<Partial<BridgeConfig>>(filePath, {})
-    merged = deepMerge(base, safe.value)
+    merged = overrideFilePath ? ({ ...base, ...safe.value, apps: safe.value.apps ?? base.apps } as BridgeConfig) : deepMerge(base, safe.value)
   }
 
   // 展开环境变量路径
@@ -162,7 +188,11 @@ export function loadConfig(rootDir: string, hostname = os.hostname()): LoadedCon
     repos: merged.repos.map((r) => {
       const expanded = expandEnvVars(r.path)
       return { ...r, path: expanded === '.' ? rootDir : path.isAbsolute(expanded) ? expanded : path.resolve(rootDir, expanded) }
-    })
+    }),
+    ui: {
+      ...merged.ui,
+      theme: normalizeThemeId(merged.ui?.theme)
+    }
   }
 
   return { config, configPath: filePath, machine: hostname, isExampleFallback }
@@ -209,5 +239,66 @@ export function saveLocalRepos(
     path: path.resolve(r.path).toLowerCase() === path.resolve(rootDir).toLowerCase() ? '.' : r.path
   }))
   cur.repos = normalized
+  writeJsonAtomic(target, cur)
+}
+
+/** 将全套嵌入式网页与飞书妙记 URL 原子写回本机 config.local.<电脑名>.json（绝不改动公开模板） */
+export function saveLocalWebUrls(
+  rootDir: string,
+  urls: { feishuWiki: string; githubHome: string; xList: string; minutesUrl?: string },
+  hostname = os.hostname()
+): void {
+  const hostPath = path.join(rootDir, `config.local.${hostname}.json`)
+  const target = fs.existsSync(hostPath) ? hostPath : path.join(rootDir, 'config.local.json')
+  const safe = readJsonSafe<Record<string, unknown>>(target, {})
+  const cur: Record<string, unknown> = { ...safe.value }
+  const prevWeb = isPlainObject(cur.web) ? cur.web : {}
+  cur.web = {
+    ...prevWeb,
+    feishuWiki: urls.feishuWiki,
+    githubHome: urls.githubHome,
+    xList: urls.xList
+  }
+  if (urls.minutesUrl !== undefined) {
+    const prevApps = isPlainObject(cur.apps) ? { ...cur.apps } : {}
+    const prevFeishu = isPlainObject(prevApps.feishu) ? { ...prevApps.feishu } : {}
+    prevFeishu.minutesUrl = urls.minutesUrl
+    prevApps.feishu = prevFeishu
+    cur.apps = prevApps
+  }
+  writeJsonAtomic(target, cur)
+}
+
+/** 将可视化选择的外部软件或独立代理 .exe 路径原子写回本机 config.local.<电脑名>.json（零触碰公开模板） */
+export function saveLocalAppExe(
+  rootDir: string,
+  appId: string,
+  exePath: string,
+  hostname = os.hostname()
+): void {
+  const hostPath = path.join(rootDir, `config.local.${hostname}.json`)
+  const target = fs.existsSync(hostPath) ? hostPath : path.join(rootDir, 'config.local.json')
+  const safe = readJsonSafe<Record<string, unknown>>(target, {})
+  const cur: Record<string, unknown> = { ...safe.value }
+
+  if (appId === 'vpn') {
+    const prevVpn = isPlainObject(cur.vpn) ? { ...cur.vpn } : {}
+    prevVpn.exe = exePath
+    cur.vpn = prevVpn
+  } else {
+    const prevApps = isPlainObject(cur.apps) ? { ...cur.apps } : {}
+    const prevEntry = isPlainObject(prevApps[appId]) ? { ...(prevApps[appId] as Record<string, unknown>) } : {}
+    prevEntry.exe = exePath
+    prevApps[appId] = prevEntry
+    if (appId === 'antigravity') {
+      const prevAg2 = isPlainObject(prevApps.antigravity2)
+        ? { ...(prevApps.antigravity2 as Record<string, unknown>) }
+        : {}
+      prevAg2.exe = exePath
+      prevApps.antigravity2 = prevAg2
+    }
+    cur.apps = prevApps
+  }
+
   writeJsonAtomic(target, cur)
 }

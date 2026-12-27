@@ -1,0 +1,22 @@
+appId: com.starbridge.onebrain
+productName: 星桥 OneBrain Bridge
+copyright: Copyright © 2026 OneBrain Bridge Contributors
+asar: true
+asarUnpack:
+  - "**/node_modules/koffi/**"
+directories:
+  output: release
+files:
+  - out/**/*
+  - config.example.json
+  - package.json
+  - "!config.local*.json"
+  - "!.starbridge-state/**/*"
+  - "!docs/**/*.xlsx"
+  - "!tests/**/*"
+win:
+  target:
+    - portable
+  signAndEditExecutable: false
+portable:
+  artifactName: "OneBrain-Bridge-${version}-win-x64.exe"

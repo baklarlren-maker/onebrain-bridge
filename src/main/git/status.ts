@@ -81,6 +81,24 @@ export function parsePorcelainV2Files(stdout: string, limit = 12): string[] {
   return files
 }
 
+/** 纯函数：将 git remote origin URL（HTTPS 或 SSH git@github.com:owner/repo.git）规范化为浏览器可打开的 HTTPS 地址 */
+export function normalizeGitRemoteUrl(raw?: string): string | undefined {
+  const clean = (raw || '').trim()
+  if (!clean) return undefined
+  const sshMatch = clean.match(/^git@([^:]+):(.+?)(?:\.git)?$/i)
+  if (sshMatch) {
+    return `https://${sshMatch[1]}/${sshMatch[2].replace(/^\/+/, '')}`
+  }
+  const sshUrlMatch = clean.match(/^ssh:\/\/(?:git@)?([^/]+)\/(.+?)(?:\.git)?$/i)
+  if (sshUrlMatch) {
+    return `https://${sshUrlMatch[1]}/${sshUrlMatch[2]}`
+  }
+  if (/^https?:\/\//i.test(clean)) {
+    return clean.replace(/\.git$/i, '')
+  }
+  return undefined
+}
+
 /** 公开仓零泄露前置检测：拦住本地密钥、租户配置与运行态文件 */
 export function detectSensitivePaths(files: string[]): string[] {
   return files.filter((f) => SENSITIVE_FILE_PATTERNS.some((re) => re.test(f)))
@@ -109,16 +127,23 @@ export async function scanRepo(repo: RepoEntry): Promise<RepoStatus> {
     const changedFiles = parsePorcelainV2Files(stdout, 12)
 
     let lastCommit: RepoStatus['lastCommit']
+    let remoteUrl: string | undefined
     try {
-      const logRes = await execFileAsync(
-        'git',
-        ['-C', repo.path, 'log', '-1', '--format=%h%x1f%s%x1f%ci'],
-        { timeout: 5000, windowsHide: true }
-      )
+      const [logRes, remoteRes] = await Promise.all([
+        execFileAsync('git', ['-C', repo.path, 'log', '-1', '--format=%h%x1f%s%x1f%ci'], {
+          timeout: 5000,
+          windowsHide: true
+        }).catch(() => ({ stdout: '' })),
+        execFileAsync('git', ['-C', repo.path, 'remote', 'get-url', 'origin'], {
+          timeout: 3000,
+          windowsHide: true
+        }).catch(() => ({ stdout: '' }))
+      ])
       const [hash, subject, date] = logRes.stdout.trim().split('\x1f')
       if (hash) lastCommit = { hash, subject: subject ?? '', date: date ?? '' }
+      remoteUrl = normalizeGitRemoteUrl(remoteRes.stdout)
     } catch {
-      // 新仓库无 commit 时忽略
+      // 新仓库无 commit 或无远端时忽略
     }
 
     const normKey = path.resolve(repo.path).toLowerCase()
@@ -138,6 +163,7 @@ export async function scanRepo(repo: RepoEntry): Promise<RepoStatus> {
     return {
       name: repo.name,
       path: repo.path,
+      remoteUrl,
       branch: parsed.branch,
       ahead: parsed.ahead,
       behind: parsed.behind,

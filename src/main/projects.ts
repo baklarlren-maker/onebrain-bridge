@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import type { RepoEntry } from './config'
-import { parsePorcelainV2 } from './git/status'
+import { normalizeGitRemoteUrl, parsePorcelainV2 } from './git/status'
 import type { ProjectCardData } from '../shared/types'
 
 const execFileAsync = promisify(execFile)
@@ -115,7 +115,7 @@ export async function scanProjectCard(repo: RepoEntry, _idx: number): Promise<Pr
   }
 
   try {
-    const [statusRes, logRes] = await Promise.all([
+    const [statusRes, logRes, remoteRes] = await Promise.all([
       execFileAsync('git', ['-C', repo.path, 'status', '--porcelain=v2', '--branch'], {
         timeout: 5000,
         windowsHide: true
@@ -123,10 +123,15 @@ export async function scanProjectCard(repo: RepoEntry, _idx: number): Promise<Pr
       execFileAsync('git', ['-C', repo.path, 'log', '-5', '--format=%h%x1f%s%x1f%cr'], {
         timeout: 5000,
         windowsHide: true
+      }).catch(() => ({ stdout: '' })),
+      execFileAsync('git', ['-C', repo.path, 'remote', 'get-url', 'origin'], {
+        timeout: 3000,
+        windowsHide: true
       }).catch(() => ({ stdout: '' }))
     ])
 
     const parsed = parsePorcelainV2(statusRes.stdout)
+    const remoteUrl = normalizeGitRemoteUrl(remoteRes.stdout)
     const commits = logRes.stdout
       .split(/\r?\n/)
       .map((l) => l.trim())
@@ -141,6 +146,7 @@ export async function scanProjectCard(repo: RepoEntry, _idx: number): Promise<Pr
       id,
       name: repo.name,
       repoPath: repo.path,
+      remoteUrl,
       vaultName,
       branch: parsed.branch,
       ahead: parsed.ahead,

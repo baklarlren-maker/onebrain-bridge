@@ -3,39 +3,81 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app, BrowserWindow, desktopCapturer, dialog, powerMonitor, screen, shell } from 'electron'
+import {
+  diagnoseAllGitReposInPlainChinese,
+  diagnoseGitRepoInPlainChinese,
+  diagnoseObsidianIngestInPlainChinese,
+  executeBatchGuidedGitOptions,
+  executeGuidedGitOption,
+  executeGuidedObsidianIngestWithOptionalGit
+} from './advisor'
 import { MessageBoard } from './board'
 import {
   loadConfig,
   loadDisplayPrefs,
   saveDisplayPrefs,
+  saveLocalAppExe,
   saveLocalRepos,
+  saveLocalWebUrls,
   type LoadedConfig
 } from './config'
+import { CopilotMirrorManager } from './copilotMirror'
 import { LocalBridgeServer } from './dispatch/bridge'
 import { safePasteToFocusedWindow } from './dispatch/paste'
 import { buildDisplaySignature, type DisplayDescriptor } from './dock/displays'
 import { DockEngine } from './dock/engine'
-import { focusWindow, hwndFromBuffer } from './dock/win32'
+import { focusWindow, getForegroundHwnd, hwndFromBuffer } from './dock/win32'
 import { loadEnsembles } from './ensembles'
 import { executeGitRepoAction, openRepoInGitHubDesktop, scanAllRepos } from './git/status'
-import { fetchAllIntel, readRadarSettings, saveRadarSettings } from './intel/fetcher'
+import {
+  askCardAiQuestion,
+  buildCognitiveHubBundle,
+  enrichTopCardsWithOllamaInBackground,
+  ensureScheduledCognitiveContent,
+  generateThreeDayCuriosityArticle,
+  generateWeeklyDeepArticle,
+  submitCognitiveReflection
+} from './intel/cognitiveEngine'
+import { fetchAllIntel, loadCachedIntelBundle, readRadarSettings, saveRadarSettings } from './intel/fetcher'
 import { registerBridgeIpc } from './ipc'
 import { launchSingleApp } from './launcher'
-import { discoverObsidianVaults } from './obsidian'
+import {
+  extractDocumentToMarkdownWithDocling,
+  generateSmartCommitMessage,
+  getCachedLocalAiHealth,
+  ingestDocumentToObsidianWithDocling,
+  probeLocalAiHealth,
+  startLocalOllamaDaemon,
+  transcribeMediaWithWhisper,
+  transcribeMicBufferWithWhisper
+} from './localAiTools'
+import { buildObsidianFileUri, discoverObsidianVaults, saveIntelNoteToVault } from './obsidian'
 import { scanAllProjectCards } from './projects'
 import { registerBridgeShortcuts, unregisterBridgeShortcuts } from './shortcuts'
 import { BridgeTray } from './tray'
-import { connectPreferredVpn, getVpnStatus } from './vpn/clash'
+import { syncExternalAppsToDark, syncThemeAcrossEcosystem } from './themeSync'
+import { connectPreferredVpn, getVpnStatus, wakeStandaloneVpnApp } from './vpn/clash'
 import { WebViewManager } from './webviews'
+import {
+  createDefaultWorldProgress,
+  loadWorldProgress,
+  persistMarsFacilityUpgrade,
+  recordWorkFlywheelEvent
+} from './worldProgress'
 import { computeLayout, DECK_SLOTS, pickMode } from '../shared/layout'
 import {
+  defaultThemeForWorld,
+  defaultWorldForTheme,
   FOCUS_TOOL_SLOTS,
   NATIVE_SLOTS,
+  normalizeThemeId,
   SLOT_LABELS,
+  type AppHealthInfo,
   type BoardEntry,
   type BoardStatus,
   type BootItem,
   type CompanionStyle,
+  type CustomAvatarAssets,
   type DeckId,
   type DockInfo,
   type EffectiveCompanion,
@@ -51,19 +93,26 @@ import {
   type MagnetPreview,
   type NativeSlotId,
   type NoiseItem,
+  type ObservatoryWorld,
   type ObsidianVaultInfo,
   type PresetId,
   type ProjectCardData,
   type RadarSettings,
   type RepoStatus,
+  type Row1SlotId,
+  type Row3SlotId,
+  type RowLayoutPref,
   type ShellRole,
   type ShellState,
+  type ShortcutAuditInfo,
   type SlotId,
   type StageLayoutPref,
   type ThemeId,
+  type TintShieldLevel,
   type UtilLayoutPref,
   type UtilSlotId,
-  type VpnState
+  type VpnState,
+  type WorldProgressSave
 } from '../shared/types'
 
 interface ShellInstance {
@@ -94,15 +143,27 @@ let popoutSlot: NativeSlotId | null = null
 let stageViewMode: StageLayoutPref = 'focus'
 let activeStageSlot: Partial<Record<DeckId, SlotId>> = { 1: 'doubao', 2: 'feishuWiki' }
 let activeFocusTool: FocusToolSlotId = 'doubao'
+let row1ViewMode: RowLayoutPref = 'accordion'
+let activeRow1Slot: Row1SlotId = 'doubao'
 let utilViewMode: UtilLayoutPref = 'tabs'
 let activeUtilSlot: UtilSlotId = 'obsidian'
+let row3ViewMode: RowLayoutPref = 'accordion'
+let activeRow3Slot: Row3SlotId = 'radar'
 let sidebarCollapsed = false
+let panoRowWeights: [number, number, number] | undefined = undefined
+let commandWidthFrac: number | undefined = undefined
+let worldProgress: WorldProgressSave = createDefaultWorldProgress()
+let shortcutAudit: ShortcutAuditInfo = { registered: [], conflicts: [] }
 let pillPos: { x: number; y: number } | null = null
 let pillDismissed = false
 let miniSlot: SlotId | null = null
 let magnet: MagnetPreview = { targetSlot: null, draggedSlot: null, kind: null }
 let hasMaximizedApp = false
 let observatoryMode = true
+let observatoryWorld: ObservatoryWorld = 'cosmos'
+let tintShield: TintShieldLevel = 'off'
+let tintShieldExplicit = false
+let cachedCustomAvatars: CustomAvatarAssets | null = null
 let hasActivatedDock = false
 let slotSnapshots: Partial<Record<NativeSlotId, string>> = {}
 let slotRepoBindings: Partial<Record<NativeSlotId, string[]>> = {}
@@ -111,7 +172,7 @@ let assemblePollTimers: NodeJS.Timeout[] = []
 const pausedSenders = new Set<number>()
 const isModalOpen = (): boolean => pausedSenders.size > 0
 let displaySig = ''
-let slotSwapHistory: Array<[NativeSlotId, NativeSlotId]> = []
+let slotSwapHistory: Array<[SlotId, SlotId]> = []
 let bootRunToken = 0
 let lastRestoreAt = 0
 let cachedRadarSettings: RadarSettings = {
@@ -154,6 +215,8 @@ let fxHideTimer: NodeJS.Timeout | null = null
 let returnPillWin: BrowserWindow | null = null
 let resizeDebounce: NodeJS.Timeout | null = null
 let focusRaiseTimer: NodeJS.Timeout | null = null
+const copilotMirror = new CopilotMirrorManager()
+let cognitiveInterval: NodeJS.Timeout | null = null
 let magnetInterval: NodeJS.Timeout | null = null
 let gitInterval: NodeJS.Timeout | null = null
 let vpnInterval: NodeJS.Timeout | null = null
@@ -162,6 +225,9 @@ let magnetTickBusy = false
 
 const isSmokeMode = process.argv.includes('--smoke')
 const isNoLaunchMode = process.argv.includes('--no-launch')
+const isPassiveDockMode = process.argv.includes('--passive-dock')
+const testCfgIdx = process.argv.indexOf('--test-config')
+const testConfigPath = testCfgIdx >= 0 ? process.argv[testCfgIdx + 1] : ''
 const smokeOutIdx = process.argv.indexOf('--smoke-out')
 const smokeOutPath = smokeOutIdx >= 0 ? process.argv[smokeOutIdx + 1] : ''
 const smokeShotIdx = process.argv.indexOf('--smoke-shot')
@@ -213,6 +279,42 @@ function getDisplayDescriptors(): DisplayDescriptor[] {
     .sort((a, b) => (a.isPrimary === b.isPrimary ? a.id - b.id : a.isPrimary ? -1 : 1))
 }
 
+function buildAppsHealth(): AppHealthInfo[] {
+  const out: AppHealthInfo[] = []
+  for (const [id, entry] of Object.entries(loaded.config.apps)) {
+    const exe = (entry.exe || '').trim()
+    const exists = Boolean(exe && fs.existsSync(exe))
+    const st = dockStatuses[entry.slot]?.status
+    const running = Boolean(st && st !== 'missing')
+    out.push({
+      id,
+      label: entry.label,
+      slot: entry.slot,
+      exe,
+      exists,
+      running,
+      detail: running ? '运行中' : exists ? '就绪待启' : '未找到路径'
+    })
+  }
+  const vpnExe = (loaded.config.vpn.exe || '').trim()
+  const vpnExists = Boolean(vpnExe && fs.existsSync(vpnExe))
+  const vpnRunning = vpnState.status === 'ok'
+  out.push({
+    id: 'vpn',
+    label: vpnExe ? `网络代理 (${path.basename(vpnExe)})` : '网络代理',
+    slot: 'vpn',
+    exe: vpnExe,
+    exists: vpnExists,
+    running: vpnRunning,
+    detail: vpnRunning
+      ? `${vpnState.node ?? '在线'}${vpnState.delay ? ` · ${vpnState.delay}ms` : ''}`
+      : vpnExists
+        ? '已安装未连接'
+        : '系统代理模式'
+  })
+  return out
+}
+
 function getShellState(shellInst: ShellInstance): ShellState {
   const foldedIntelNoise: NoiseItem[] = [
     ...intelBundle.trending.filter((x) => !x.escalated).slice(0, 8),
@@ -236,13 +338,19 @@ function getShellState(shellInst: ShellInstance): ShellState {
     stageViewMode,
     activeStageSlot,
     activeFocusTool,
+    row1ViewMode,
+    activeRow1Slot,
     utilViewMode,
     activeUtilSlot,
+    row3ViewMode,
+    activeRow3Slot,
     sidebarCollapsed,
     magnet,
     magnetTarget: magnet.targetSlot,
     hasMaximizedApp,
     observatoryMode,
+    observatoryWorld,
+    tintShield,
     hasActivatedDock,
     slotSnapshots,
     slotRepoBindings,
@@ -258,6 +366,7 @@ function getShellState(shellInst: ShellInstance): ShellState {
     ensembles,
     noise: [...noisePool, ...foldedIntelNoise].slice(0, 60),
     miniSlot,
+    hasSwappedSlots: slotSwapHistory.length > 0,
     theme,
     fxTier,
     effectiveFxTier: getEffectiveFxTier(),
@@ -265,9 +374,26 @@ function getShellState(shellInst: ShellInstance): ShellState {
     effectiveCompanion: getEffectiveCompanion(),
     sound,
     onBattery,
-    webUrls: loaded.config.web,
+    webUrls: {
+      ...loaded.config.web,
+      minutesUrl: loaded.config.apps.feishu?.minutesUrl ?? ''
+    },
+    webNavState: webViews.getNavState(),
+    appsHealth: buildAppsHealth(),
     radarSettings: cachedRadarSettings,
     obsidianVaults: cachedObsidianVaults,
+    customAvatars: cachedCustomAvatars ?? scanCustomAvatars(),
+    panoRowWeights,
+    commandWidthFrac,
+    localAiHealth: getCachedLocalAiHealth(),
+    worldProgress,
+    shortcutAudit,
+    cognitiveHub: buildCognitiveHubBundle(projectRoot, intelBundle, true),
+    copilotMirror: copilotMirror.getSnapshot({
+      boardEntries: board ? board.list(12) : [],
+      feishuWikiUrl: loaded.config.web.feishuWiki,
+      defaultRepoName: loaded.config.repos[0]?.name || '星桥工作区'
+    }),
     projectRoot,
     folderRenamed: path.basename(projectRoot).includes('星桥'),
     bridgePort: bridgeServer.getPort() || undefined,
@@ -277,14 +403,102 @@ function getShellState(shellInst: ShellInstance): ShellState {
   }
 }
 
+function scanCustomAvatars(): CustomAvatarAssets {
+  const avatarDir = path.join(projectRoot, '.starbridge-state', 'avatars')
+  try {
+    fs.mkdirSync(avatarDir, { recursive: true })
+    const guideFile = path.join(avatarDir, 'README_3D双角色模型挂载说明.md')
+    if (!fs.existsSync(guideFile)) {
+      fs.writeFileSync(
+        guideFile,
+        [
+          '# 星桥 · 机甲纪元 3D 双角色模型直挂仓 (.glb / .gltf / .vrm)',
+          '',
+          '将你在另一窗口建模导出的 3D 人物文件放入本目录，星桥「🤖 机甲纪元」将自动识别挂载状态：',
+          '- 指挥官（我）：文件名包含 `commander`、`me`、`hero` 或 `male`（如 `commander_me.glb`）',
+          '- 女 AI 机器人分身：文件名包含 `valkyrie`、`ai`、`female`、`twin` 或 `avatar`（如 `valkyrie_female_ai.vrm` / `.glb`）',
+          '- 推荐格式：glTF 2.0 二进制 `.glb`（Draco 压缩）或标准人形 `.vrm`（支持 three-vrm 骨骼与表情口型驱动）。',
+          ''
+        ].join('\n'),
+        'utf-8'
+      )
+    }
+    const files = fs
+      .readdirSync(avatarDir)
+      .filter((f) => /\.(glb|gltf|vrm)$/i.test(f))
+      .sort()
+    const commander =
+      files.find((f) => /commander|hero|\bme\b|male|prime/i.test(f)) ?? null
+    const femaleAi =
+      files.find((f) => f !== commander && /valkyrie|ai|female|twin|girl|bot|avatar/i.test(f)) ??
+      files.find((f) => f !== commander) ??
+      null
+    cachedCustomAvatars = {
+      avatarDir,
+      commanderModel: commander,
+      femaleAiModel: femaleAi
+    }
+  } catch {
+    cachedCustomAvatars = { avatarDir, commanderModel: null, femaleAiModel: null }
+  }
+  return cachedCustomAvatars
+}
+
+function isBridgeOrDockedForeground(): boolean {
+  const fg = getForegroundHwnd()
+  if (!fg) return true
+  if (shells.some((s) => !s.win.isDestroyed() && s.hwnd === fg)) return true
+  if (fxOverlayWin && !fxOverlayWin.isDestroyed() && hwndFromBuffer(fxOverlayWin.getNativeWindowHandle()) === fg) {
+    return true
+  }
+  for (const slot of NATIVE_SLOTS) {
+    if (dockStatuses[slot]?.status === 'docked' && dockEngine.getHwnd(slot) === fg) {
+      return true
+    }
+  }
+  return false
+}
+
+function shouldKeepTintOverlayVisible(): boolean {
+  if (isSmokeMode) return false
+  const primary = shells[0]
+  if (!primary || primary.win.isDestroyed() || !primary.win.isVisible() || primary.win.isMinimized()) {
+    return false
+  }
+  return (
+    booted &&
+    !observatoryMode &&
+    !isModalOpen() &&
+    !hasMaximizedApp &&
+    popoutSlot === null &&
+    tintShield !== 'off' &&
+    isBridgeOrDockedForeground()
+  )
+}
+
+function syncTintOverlayWindow(): void {
+  if (!fxOverlayWin || fxOverlayWin.isDestroyed() || !shells[0]) return
+  if (shouldKeepTintOverlayVisible()) {
+    fxOverlayWin.setBounds(shells[0].win.getContentBounds(), false)
+    if (!fxOverlayWin.isVisible()) fxOverlayWin.showInactive()
+  } else if (!fxHideTimer && fxOverlayWin.isVisible()) {
+    fxOverlayWin.hide()
+  }
+}
+
 function broadcastState(): void {
   for (const s of shells) {
     if (!s.win.isDestroyed()) s.win.webContents.send('bridge:state', getShellState(s))
   }
   if (fxOverlayWin && !fxOverlayWin.isDestroyed() && shells[0]) {
+    syncTintOverlayWindow()
     fxOverlayWin.webContents.send('bridge:state', {
       layout: shells[0].layout,
-      theme
+      dock: dockStatuses,
+      theme,
+      tintShield,
+      observatoryMode,
+      hasMaximizedApp
     })
   }
   syncReturnPill()
@@ -305,7 +519,9 @@ function emitFx(event: Omit<FxEvent, 'id' | 'ts'>): void {
       if (fxHideTimer) clearTimeout(fxHideTimer)
       fxHideTimer = setTimeout(() => {
         fxHideTimer = null
-        if (fxOverlayWin && !fxOverlayWin.isDestroyed()) fxOverlayWin.hide()
+        if (fxOverlayWin && !fxOverlayWin.isDestroyed() && !shouldKeepTintOverlayVisible()) {
+          fxOverlayWin.hide()
+        }
       }, fx.type === 'handoff' ? 1150 : 750)
     }
   }
@@ -339,9 +555,15 @@ function recomputeLayouts(): void {
       stageViewMode,
       activeStageSlot,
       activeFocusTool,
+      row1ViewMode,
+      activeRow1Slot,
       utilViewMode,
       activeUtilSlot,
-      sidebarCollapsed
+      row3ViewMode,
+      activeRow3Slot,
+      sidebarCollapsed,
+      panoRowWeights,
+      commandWidthFrac
     })
     s.layout = applySlotSwaps(base)
   }
@@ -402,9 +624,16 @@ function pulseShellToForeground(win: BrowserWindow, focusShell = true): void {
 
 function clearAllModalLocks(): void {
   pausedSenders.clear()
-  webViews.setOverlayPaused(false)
+  webViews.setOverlayPaused(popoutSlot !== null)
   for (const s of shells) {
     if (!s.win.isDestroyed()) s.win.webContents.send('bridge:close-overlays')
+  }
+}
+
+/** 破除 Windows 11 外部前台窗口 Z 序锁：在缩回弹起窗或退出单框全屏前先把星桥主壳脉冲提至顶层 */
+function pulsePrimaryShellBeforeRetract(): void {
+  if (shells[0] && !shells[0].win.isDestroyed() && shells[0].win.isVisible()) {
+    pulseShellToForeground(shells[0].win, false)
   }
 }
 
@@ -429,6 +658,25 @@ async function captureSlotSnapshot(slot: NativeSlotId): Promise<void> {
     if (!found) return
     const size = found.thumbnail.getSize()
     if (size.width < 40 || size.height < 40) return
+    // 过滤因 Chromium WindowOcclusionTracker 停绘产生的纯黑 / 纯深灰(#24292e)单色死帧，绝不把黑屏存为预览图
+    const sample = found.thumbnail.resize({ width: 32, height: 20 }).toBitmap()
+    if (sample.length >= 16) {
+      const b0 = sample[0]
+      const g0 = sample[1]
+      const r0 = sample[2]
+      let variedPixels = 0
+      const totalPixels = Math.floor(sample.length / 4)
+      for (let i = 0; i < sample.length; i += 4) {
+        if (
+          Math.abs(sample[i] - b0) > 14 ||
+          Math.abs(sample[i + 1] - g0) > 14 ||
+          Math.abs(sample[i + 2] - r0) > 14
+        ) {
+          variedPixels += 1
+        }
+      }
+      if (variedPixels < totalPixels * 0.06) return
+    }
     const url = found.thumbnail.toDataURL()
     if (url && url.length > 256) {
       slotSnapshots = { ...slotSnapshots, [slot]: url }
@@ -473,17 +721,28 @@ function launchSlotWithPoll(slot: NativeSlotId): { ok: boolean; error?: string }
 function syncDocking(options: { force?: boolean } = {}): void {
   if (shells.length === 0) return
   recomputeLayouts()
+  const isCopilotMirrorMode =
+    preset === 'meeting' || (mode === 'deck' && preset === 'default' && deck === 4)
   const activeShells = shells
     .filter((s) => !s.win.isDestroyed() && s.win.isVisible() && !s.win.isMinimized())
     .map((s) => {
       const cb = s.win.getContentBounds()
       const disp = screen.getDisplayMatching(cb)
+      // 在「🔗 总控联动」模式下，右侧整块大舞台由星桥原生四联流动镜/同声翻译舱接管，不让外部飞书窗口覆盖右侧舞台
+      const dockLayout = isCopilotMirrorMode
+        ? {
+            ...s.layout,
+            slots: Object.fromEntries(
+              Object.entries(s.layout.slots).filter(([k]) => k !== 'feishuMinutes')
+            )
+          }
+        : s.layout
       return {
         hwnd: s.hwnd,
         originDip: { x: cb.x, y: cb.y },
         sizeDip: { w: cb.width, h: cb.height },
         scaleFactor: disp.scaleFactor,
-        layout: s.layout
+        layout: dockLayout
       }
     })
 
@@ -501,15 +760,19 @@ function syncDocking(options: { force?: boolean } = {}): void {
     return
   }
 
-  if (activeShells.length > 0 && booted) {
+  if (activeShells.length > 0 && booted && !isPassiveDockMode) {
     dockStatuses = dockEngine.applyLayout(loaded.config.apps, activeShells, {
       force: options.force,
       suppressRaise: isModalOpen(),
-      popoutSlot
+      popoutSlot,
+      theme
     })
     hasMaximizedApp = Object.values(dockStatuses).some((d) => d?.status === 'maximized')
+  } else if (isPassiveDockMode && booted) {
+    dockStatuses = dockEngine.getPassiveStatuses(loaded.config.apps)
   }
-  webViews.setOverlayPaused(isModalOpen())
+  webViews.setThemeAndTint(theme, tintShield)
+  webViews.setOverlayPaused(isModalOpen() || popoutSlot !== null)
   webViews.sync(
     loaded.config.web,
     shells.map((s) => ({ win: s.win, layout: s.layout })),
@@ -696,7 +959,16 @@ async function activateSingleTool(slot: NativeSlotId): Promise<{ ok: boolean; er
   clearAllModalLocks()
   focus = null
   popoutSlot = null
-  if (FOCUS_TOOL_SLOTS.includes(slot as FocusToolSlotId)) {
+  if (mode === 'panorama') {
+    preset = 'default'
+    if (slot === 'doubao' || slot === 'gemini') {
+      row1ViewMode = 'accordion'
+      activeRow1Slot = slot
+    } else if (slot === 'obsidian' || slot === 'githubDesktop' || slot === 'feishuMinutes') {
+      utilViewMode = 'tabs'
+      activeUtilSlot = slot
+    }
+  } else if (FOCUS_TOOL_SLOTS.includes(slot as FocusToolSlotId)) {
     deck = 1
     preset = 'default'
     stageViewMode = 'focus'
@@ -711,9 +983,15 @@ async function activateSingleTool(slot: NativeSlotId): Promise<{ ok: boolean; er
   if (!st || st === 'missing') {
     return launchSlotWithPoll(slot)
   }
+  if (st === 'portal') {
+    popoutSlot = slot
+    pillDismissed = false
+    syncDocking()
+    return { ok: true }
+  }
   dockEngine.focusSlot(slot)
   setTimeout(() => {
-    if (booted && !isModalOpen() && !observatoryMode) {
+    if (booted && !isModalOpen() && !observatoryMode && popoutSlot === null) {
       dockEngine.ensureBridgeZOrder()
       dockEngine.focusSlot(slot)
     }
@@ -870,7 +1148,11 @@ function createShellWindow(desc: DisplayDescriptor, role: ShellRole): ShellInsta
     activeFocusTool,
     utilViewMode,
     activeUtilSlot,
-    sidebarCollapsed
+    row3ViewMode,
+    activeRow3Slot,
+    sidebarCollapsed,
+    panoRowWeights,
+    commandWidthFrac
   })
 
   const inst: ShellInstance = { role, displayId: desc.id, win, hwnd, layout }
@@ -939,16 +1221,38 @@ function rebuildShellsForDisplays(): void {
   if (saved?.modeOverride) modeOverride = saved.modeOverride
   if (saved?.stageViewMode) stageViewMode = saved.stageViewMode
   if (saved?.activeFocusTool) activeFocusTool = saved.activeFocusTool
+  if (saved?.row1ViewMode) row1ViewMode = saved.row1ViewMode
+  if (saved?.activeRow1Slot) activeRow1Slot = saved.activeRow1Slot
   if (saved?.utilViewMode) utilViewMode = saved.utilViewMode
   if (saved?.activeUtilSlot) activeUtilSlot = saved.activeUtilSlot
+  if (saved?.row3ViewMode) row3ViewMode = saved.row3ViewMode
+  if (saved?.activeRow3Slot) activeRow3Slot = saved.activeRow3Slot
   if (typeof saved?.sidebarCollapsed === 'boolean') sidebarCollapsed = saved.sidebarCollapsed
+  if (
+    Array.isArray(saved?.panoRowWeights) &&
+    saved.panoRowWeights.length === 3 &&
+    saved.panoRowWeights.every((x) => typeof x === 'number' && Number.isFinite(x) && x > 0)
+  ) {
+    panoRowWeights = [saved.panoRowWeights[0], saved.panoRowWeights[1], saved.panoRowWeights[2]]
+  }
+  if (typeof saved?.commandWidthFrac === 'number' && Number.isFinite(saved.commandWidthFrac)) {
+    commandWidthFrac = Math.max(0.18, Math.min(0.36, saved.commandWidthFrac))
+  }
   if (saved?.pillPos && Number.isFinite(saved.pillPos.x) && Number.isFinite(saved.pillPos.y)) {
     pillPos = saved.pillPos
   }
   if (saved?.slotRepoBindings && typeof saved.slotRepoBindings === 'object') {
     slotRepoBindings = saved.slotRepoBindings
   }
-  if (saved?.theme) theme = saved.theme
+  if (saved?.theme) theme = normalizeThemeId(saved.theme)
+  observatoryWorld = defaultWorldForTheme(theme)
+  if (saved?.tintShieldExplicit && saved?.tintShield) {
+    tintShield = saved.tintShield
+    tintShieldExplicit = true
+  } else {
+    tintShield = 'soft'
+    tintShieldExplicit = false
+  }
   if (saved?.fxTier) fxTier = saved.fxTier
   if (saved?.companionStyle) companionStyle = saved.companionStyle
   if (typeof saved?.sound === 'boolean') sound = saved.sound
@@ -990,12 +1294,21 @@ function persistPrefs(): void {
       modeOverride,
       stageViewMode,
       activeFocusTool,
+      row1ViewMode,
+      activeRow1Slot,
       utilViewMode,
       activeUtilSlot,
+      row3ViewMode,
+      activeRow3Slot,
       sidebarCollapsed,
+      panoRowWeights,
+      commandWidthFrac,
       pillPos: pillPos ?? undefined,
       slotRepoBindings,
       theme,
+      observatoryWorld,
+      tintShield,
+      tintShieldExplicit,
       fxTier,
       companionStyle,
       sound,
@@ -1030,7 +1343,33 @@ async function performDispatch(req: {
     syncDocking({ force: true })
   }
   const targetDeck = findDeckForSlot(req.to)
-  if (mode === 'deck' && targetDeck) {
+  if (mode === 'panorama') {
+    let changed = false
+    if (preset !== 'default') {
+      preset = 'default'
+      changed = true
+    }
+    if ((req.to === 'doubao' || req.to === 'gemini') && (row1ViewMode !== 'accordion' || activeRow1Slot !== req.to)) {
+      row1ViewMode = 'accordion'
+      activeRow1Slot = req.to
+      popoutSlot = null
+      changed = true
+      switchedDeck = true
+    } else if (
+      (req.to === 'obsidian' || req.to === 'githubDesktop' || req.to === 'feishuMinutes') &&
+      (utilViewMode !== 'tabs' || activeUtilSlot !== req.to)
+    ) {
+      utilViewMode = 'tabs'
+      activeUtilSlot = req.to
+      popoutSlot = null
+      changed = true
+      switchedDeck = true
+    }
+    if (changed) {
+      persistPrefs()
+      syncDocking({ force: true })
+    }
+  } else if (mode === 'deck' && targetDeck) {
     let changed = false
     if (targetDeck !== deck) {
       deck = targetDeck
@@ -1053,6 +1392,14 @@ async function performDispatch(req: {
     if (changed) syncDocking()
   }
 
+  // 若展开对应手风琴格后目标仍因超高最小高度处于 portal（如小屏或超高窗），自动切入合法 popout 以便安全粘贴并提供缩回键
+  if (dockStatuses[req.to]?.status === 'portal') {
+    popoutSlot = req.to
+    pillDismissed = false
+    syncDocking()
+    switchedDeck = true
+  }
+
   emitFx({ type: 'beam', fromSlot: 'command', toSlot: req.to, label: `派单 → ${SLOT_LABELS[req.to]}` })
   const entry = board.append({
     from: req.from || '反重力 · 总控',
@@ -1068,10 +1415,40 @@ async function performDispatch(req: {
     await new Promise((r) => setTimeout(r, 220))
   }
 
-  const focused = dockEngine.focusSlot(req.to)
+  // 若目标原生工具未运行，自动拉起并轮询等待主窗口句柄就绪（最长 10s），彻底解决未开工具派单落空
+  let focused = dockEngine.focusSlot(req.to)
+  if (!focused && !isNoLaunchMode && !isSmokeMode) {
+    const appEntry = Object.values(loaded.config.apps).find((a) => a.slot === req.to)
+    if (appEntry) {
+      const launched = launchSingleApp(appEntry)
+      if (launched.ok) {
+        for (let attempt = 0; attempt < 25; attempt++) {
+          await new Promise((r) => setTimeout(r, 400))
+          syncDocking({ force: true })
+          if (dockEngine.getHwnd(req.to)) {
+            await new Promise((r) => setTimeout(r, 550))
+            focused = dockEngine.focusSlot(req.to)
+            if (focused) break
+          }
+        }
+      }
+    }
+  }
+
   if (!focused) {
+    // 即使窗口未拉起，仍将派单文本写入剪贴板兜底，用户打开任意窗口随手 Ctrl+V 即可粘贴
+    try {
+      const { clipboard } = await import('electron')
+      clipboard.writeText(req.text)
+    } catch {
+      // ignore
+    }
     broadcastState()
-    return { ok: false, entry, detail: `${SLOT_LABELS[req.to]} 窗口未运行，任务保留在「待派发」，请先启动后重试` }
+    return {
+      ok: false,
+      entry,
+      detail: `${SLOT_LABELS[req.to]} 暂未就绪，指令已写入系统剪贴板并保留在任务板「待派发」（打开后按 Ctrl+V 即可粘贴）`
+    }
   }
 
   const expectedHwnd = dockEngine.getHwnd(req.to)
@@ -1089,7 +1466,44 @@ async function performDispatch(req: {
   return {
     ok: paste.ok,
     entry,
-    detail: paste.detail ?? (paste.ok ? '已粘贴到目标输入框（人工确认后按回车发送）' : '模拟粘贴未生效')
+    detail: paste.detail ?? (paste.ok ? '已粘贴到目标输入框并保留剪贴板兜底（按回车发送）' : '模拟粘贴未生效，文本已保留在剪贴板')
+  }
+}
+
+async function performDualAiDispatch(req: {
+  text: string
+  from?: string
+}): Promise<{ ok: boolean; detail: string }> {
+  const sender = req.from || 'STE 双发对比'
+  const r1 = await performDispatch({
+    to: 'doubao',
+    text: req.text,
+    from: sender,
+    ensembleId: 'doubao',
+    kind: 'dispatch'
+  })
+  const r2 = await performDispatch({
+    to: 'gemini',
+    text: req.text,
+    from: sender,
+    ensembleId: 'gemini',
+    kind: 'dispatch'
+  })
+  const okCount = (r1.ok ? 1 : 0) + (r2.ok ? 1 : 0)
+  if (okCount === 2) {
+    return { ok: true, detail: '⚡ 已同步投递至「豆包 + Gemini」双引擎（剪贴板已保留兜底，各自按回车即可对比）' }
+  }
+  if (okCount === 1) {
+    const okName = r1.ok ? '豆包' : 'Gemini'
+    const waitName = r1.ok ? 'Gemini' : '豆包'
+    return {
+      ok: true,
+      detail: `⚡ 已投递至 ${okName}；${waitName} 正在冷启动或未置前（指令已保留在剪贴板，点 ${waitName} 按 Ctrl+V 即可补贴）`
+    }
+  }
+  return {
+    ok: false,
+    detail: '豆包与 Gemini 均未置前，指令已保留在系统剪贴板与任务板（打开窗口按 Ctrl+V 即可粘贴）'
   }
 }
 
@@ -1157,6 +1571,9 @@ async function refreshIntelData(): Promise<void> {
     .filter((d) => fs.existsSync(d))
   intelBundle = await fetchAllIntel(projectRoot, insightDirs)
   broadcastState()
+  if (!isSmokeMode) {
+    void enrichTopCardsWithOllamaInBackground(projectRoot, intelBundle, () => broadcastState())
+  }
 }
 
 async function refreshProjectData(): Promise<void> {
@@ -1212,6 +1629,39 @@ async function dispatchAutoTriage(): Promise<{ ok: boolean; detail?: string }> {
   })
 }
 
+function openRepoInDesktopManaged(repoPath: string): boolean {
+  clearAllModalLocks()
+  if (observatoryMode) {
+    observatoryMode = false
+    hasActivatedDock = true
+  }
+  if (mode === 'panorama') {
+    preset = 'default'
+    utilViewMode = 'tabs'
+    activeUtilSlot = 'githubDesktop'
+  }
+  const ok = openRepoInGitHubDesktop(repoPath, loaded.config.apps.githubDesktop?.exe ?? '')
+  syncDocking({ force: true })
+  if (dockStatuses.githubDesktop?.status === 'portal' || dockEngine.getManaged('githubDesktop')) {
+    popoutSlot = 'githubDesktop'
+    pillDismissed = false
+    emitFx({ type: 'teleport', toSlot: 'githubDesktop', label: '🖥 GitHub Desktop 实窗 Diff 审阅' })
+    syncDocking()
+  }
+  for (const delay of [350, 950]) {
+    setTimeout(() => {
+      if (!booted || observatoryMode || isModalOpen()) return
+      syncDocking()
+      if (dockStatuses.githubDesktop?.status === 'portal') {
+        popoutSlot = 'githubDesktop'
+        pillDismissed = false
+        syncDocking()
+      }
+    }, delay)
+  }
+  return ok
+}
+
 async function handleGitRepoAction(
   repoPath: string,
   action: GitRepoActionKind,
@@ -1222,14 +1672,29 @@ async function handleGitRepoAction(
   if (!matched) {
     return { ok: false, action, repoPath, detail: '拒绝操作未登记在星桥白名单中的仓库路径' }
   }
+  if (action === 'open-desktop') {
+    const ok = openRepoInDesktopManaged(matched.path)
+    return {
+      ok,
+      action,
+      repoPath: matched.path,
+      detail: ok ? `已在 GitHub Desktop 打开【${matched.name}】（点顶栏或空白处即可缩回星桥）` : '未找到 GitHub Desktop 可执行文件'
+    }
+  }
   const res = await executeGitRepoAction(matched, action, {
     message,
     githubDesktopExe: loaded.config.apps.githubDesktop?.exe ?? ''
   })
-  if (action !== 'open-desktop') {
-    await refreshProjectData()
-  }
+  await refreshProjectData()
   if (res.ok && (action === 'commit' || action === 'push' || action === 'pull')) {
+    if (action === 'commit' || action === 'push') {
+      const fly = recordWorkFlywheelEvent(projectRoot, {
+        kind: 'git-commit',
+        title: `${matched.name} (${action.toUpperCase()})`
+      })
+      worldProgress = fly.progress
+      emitFx({ type: 'handoff', toSlot: 'githubDesktop', label: fly.rewardSummary })
+    }
     board.append({
       from: matched.name,
       to: 'GitHub',
@@ -1267,6 +1732,45 @@ function startMagnetWatcher(): void {
     }
     magnetTickBusy = true
     try {
+      // 外部任务栏 / Alt+Tab / URI (如 obsidian:// / GitHubDesktop) 强行唤醒后台 portal 源窗时的自愈接管：
+      // ① 若在全景下可展开为 1:1 大框（豆包/Gemini/Obsidian），自动滑开对应手风琴大框；
+      // ② 若仍属超高 portal 窗（如 GitHub Desktop / 飞书妙记），自动接管为官方 popoutSlot，立即呈现顶栏+横幅+空白遮罩+悬浮胶囊 4 重缩回键！
+      if (!isModalOpen() && popoutSlot === null) {
+        const fg = getForegroundHwnd()
+        const fgPortal = dockEngine.findForegroundPortalSlot(fg)
+        if (fgPortal) {
+          if (
+            mode === 'panorama' &&
+            (fgPortal === 'doubao' || fgPortal === 'gemini') &&
+            row1ViewMode === 'accordion' &&
+            activeRow1Slot !== fgPortal
+          ) {
+            activeRow1Slot = fgPortal
+            syncDocking({ force: true })
+          } else if (
+            mode === 'panorama' &&
+            fgPortal === 'obsidian' &&
+            utilViewMode === 'tabs' &&
+            activeUtilSlot !== 'obsidian'
+          ) {
+            activeUtilSlot = 'obsidian'
+            syncDocking({ force: true })
+          }
+          if (dockStatuses[fgPortal]?.status === 'portal') {
+            popoutSlot = fgPortal
+            pillDismissed = false
+            syncDocking()
+          } else {
+            dockEngine.focusSlot(fgPortal)
+          }
+          return
+        }
+        if (shells[0] && dockEngine.hasLeakedTuckedAboveShell(shells[0].hwnd)) {
+          pulsePrimaryShellBeforeRetract()
+          dockEngine.ensureBridgeZOrder()
+        }
+      }
+
       const res = await dockEngine.tickMagnet()
       if (!isModalOpen()) {
         dockEngine.ensureBridgeZOrder()
@@ -1276,8 +1780,12 @@ function startMagnetWatcher(): void {
       hasMaximizedApp = res.hasMaximizedApp
 
       if (res.popoutReturned) {
-        await captureSlotSnapshot(res.popoutReturned)
+        await Promise.race([
+          captureSlotSnapshot(res.popoutReturned),
+          new Promise<void>((r) => setTimeout(r, 220))
+        ])
         popoutSlot = null
+        pulsePrimaryShellBeforeRetract()
         syncDocking({ force: true })
         emitFx({
           type: 'teleport',
@@ -1328,6 +1836,8 @@ function startMagnetWatcher(): void {
           }
         }
         broadcastState()
+      } else {
+        syncTintOverlayWindow()
       }
     } finally {
       magnetTickBusy = false
@@ -1335,18 +1845,26 @@ function startMagnetWatcher(): void {
   }, 150)
 }
 
-async function runBootSequence(): Promise<void> {
+async function runBootSequence(preserveActivation = false): Promise<void> {
   const myToken = ++bootRunToken
+  const prevActivated = preserveActivation ? hasActivatedDock : false
+  const prevObs = preserveActivation ? observatoryMode : true
   booted = false
   observatoryMode = true
-  hasActivatedDock = false
+  hasActivatedDock = prevActivated
   webViews.setOverlayPaused(true)
 
+  const vpnExeBase = loaded.config.vpn.exe ? path.basename(loaded.config.vpn.exe) : ''
+  const vpnBootLabel =
+    vpnExeBase && !/clash|verge|mihomo/i.test(vpnExeBase)
+      ? `网络代理巡检（${vpnExeBase} / 系统代理）`
+      : '网络代理巡检（Clash / 系统代理）'
+
   bootItems = [
-    { id: 'vpn', label: 'VPN 英国节点（Clash Verge）', status: 'pending' },
-    { id: 'scan', label: '桌面工具被动巡检（不自动弹窗）', status: 'pending' },
+    { id: 'vpn', label: vpnBootLabel, status: 'pending' },
+    { id: 'scan', label: '桌面协同工具被动巡检（不自动弹窗）', status: 'pending' },
     { id: 'bridge', label: '本地自治派单 Bridge + METR 任务板', status: 'pending' },
-    { id: 'cosmic', label: '深空 6 级舰桥跃迁就绪', status: 'pending' }
+    { id: 'cosmic', label: '深空 12 级星海与曲速星舰 SF-01 就绪', status: 'pending' }
   ]
   broadcastState()
 
@@ -1386,7 +1904,16 @@ async function runBootSequence(): Promise<void> {
         preset,
         observatoryMode,
         hasActivatedDock,
-        machine: loaded.machine
+        popoutSlot,
+        focus,
+        slotSwapCount: slotSwapHistory.length,
+        machine: loaded.machine,
+        ...(testConfigPath
+          ? {
+              managedSnapshots: dockEngine.snapshot(shells[0]?.hwnd),
+              returnPillVisible: Boolean(returnPillWin && !returnPillWin.isDestroyed() && returnPillWin.isVisible())
+            }
+          : {})
       }),
       dispatch: performDispatch,
       setDeck: (d) => {
@@ -1428,12 +1955,16 @@ async function runBootSequence(): Promise<void> {
 
   if (myToken !== bootRunToken) return
 
-  setItem('cosmic', { status: 'ok', detail: '银河系 → 地月跃迁通道开启' })
+  setItem('cosmic', { status: 'ok', detail: '930 亿光年宇宙网 → 极光近轨 12 尺度通道开启' })
   booted = true
-  if (!isSmokeMode && shells[0] && !shells[0].win.isDestroyed()) {
-    pulseShellToForeground(shells[0].win, true)
+  if (preserveActivation && prevActivated && !prevObs) {
+    observatoryMode = false
+    webViews.setOverlayPaused(isModalOpen())
   }
-  syncDocking()
+  if (!isSmokeMode && shells[0] && !shells[0].win.isDestroyed()) {
+    pulseShellToForeground(shells[0].win, !preserveActivation || observatoryMode)
+  }
+  syncDocking({ force: preserveActivation && !observatoryMode })
 
   startMagnetWatcher()
   await refreshProjectData()
@@ -1489,7 +2020,7 @@ function quitCleanly(): void {
   app.quit()
 }
 
-const gotLock = isSmokeMode ? true : app.requestSingleInstanceLock()
+const gotLock = isSmokeMode || isNoLaunchMode ? true : app.requestSingleInstanceLock()
 if (!gotLock) {
   app.quit()
 } else {
@@ -1497,11 +2028,38 @@ if (!gotLock) {
 
   void app.whenReady().then(() => {
     projectRoot = resolveProjectRoot()
-    loaded = loadConfig(projectRoot)
+    loaded = loadConfig(projectRoot, undefined, testConfigPath || undefined)
     board = new MessageBoard(projectRoot)
     ensembles = loadEnsembles(projectRoot)
     cachedRadarSettings = readRadarSettings(projectRoot)
     cachedObsidianVaults = discoverObsidianVaults(loaded.config.apps.obsidian?.vaults ?? [])
+    worldProgress = loadWorldProgress(projectRoot)
+    void probeLocalAiHealth(true).then(() => broadcastState())
+    intelBundle = loadCachedIntelBundle(projectRoot)
+
+    // 自动校准用户 GitHub 仓库主页链接（修正历史拼写缺 l 或默认空白页）
+    if (
+      !loaded.config.web.githubHome ||
+      loaded.config.web.githubHome === 'https://github.com' ||
+      loaded.config.web.githubHome.includes('bakarlen-maker')
+    ) {
+      loaded.config.web.githubHome = 'https://github.com/baklarlren-maker'
+      if (!testConfigPath) {
+        saveLocalWebUrls(
+          projectRoot,
+          {
+            ...loaded.config.web,
+            minutesUrl: loaded.config.apps.feishu?.minutesUrl
+          },
+          loaded.machine
+        )
+      }
+    }
+
+    copilotMirror.setOnUpdate(() => broadcastState())
+    if (!isSmokeMode) {
+      copilotMirror.startWatching(loaded.config.repos, cachedObsidianVaults)
+    }
 
     modeOverride = loaded.config.ui.modeOverride
     deck = loaded.config.ui.defaultDeck
@@ -1534,6 +2092,70 @@ if (!gotLock) {
       onQuit: quitCleanly
     }
     activeTrayCallbacks = trayCallbacks
+    webViews.setOnStateChange(() => broadcastState())
+    webViews.setContextHandlers({
+      getVaults: () => cachedObsidianVaults,
+      onOpenIngestAdvisor: (req) => {
+        if (observatoryMode) {
+          observatoryMode = false
+          hasActivatedDock = true
+          syncDocking({ force: true })
+        }
+        const payload = {
+          title: req.title,
+          url: req.url,
+          source: req.source,
+          markdownBody: req.summary,
+          summary: req.summary,
+          categoryHint: req.source
+        }
+        for (const s of shells) {
+          if (!s.win.isDestroyed()) {
+            s.win.webContents.send('bridge:open-ingest-advisor', payload)
+          }
+        }
+      },
+      onSaveToVault: (req) => {
+        const saved = saveIntelNoteToVault(req.vaultPath, {
+          title: req.title,
+          url: req.url,
+          source: req.source,
+          summary: req.summary
+        })
+        if (saved.ok) {
+          const vName = path.basename(req.vaultPath)
+          cachedObsidianVaults = discoverObsidianVaults(loaded.config.apps.obsidian?.vaults ?? [])
+          const fly = recordWorkFlywheelEvent(projectRoot, {
+            kind: 'obsidian-note',
+            title: req.title,
+            vaultName: vName
+          })
+          worldProgress = fly.progress
+          emitFx({ type: 'handoff', toSlot: 'obsidian', label: `📥 已划词存入 ${vName} · ${fly.rewardSummary}` })
+          broadcastState()
+        }
+      },
+      onDispatchAi: (target, text, from) => {
+        if (target === 'dual') {
+          void performDualAiDispatch({ text, from })
+        } else {
+          void performDispatch({ to: target, text, from, ensembleId: target, kind: 'intel' })
+        }
+      },
+      onAddTask: (title, text, url) => {
+        board.append({
+          from: '内嵌网页舱',
+          to: '反重力 · 总控',
+          kind: 'intel',
+          title,
+          text: text.slice(0, 600),
+          status: 'queued',
+          link: url
+        })
+        emitFx({ type: 'beam', toSlot: 'command', label: '📌 网页摘录已入任务板待办' })
+        broadcastState()
+      }
+    })
 
     registerBridgeIpc({
       getState: (sender) => {
@@ -1541,13 +2163,18 @@ if (!gotLock) {
         return inst ? getShellState(inst) : null
       },
       setDeck: (next) => {
+        if (observatoryMode) {
+          observatoryMode = false
+          hasActivatedDock = true
+          clearAllModalLocks()
+        }
         if (next !== deck) emitFx({ type: 'warp', label: `甲板 ${next}` })
         deck = next
         preset = 'default'
         focus = null
         popoutSlot = null
         persistPrefs()
-        syncDocking()
+        syncDocking({ force: true })
       },
       setStageSlot: (d, slot) => {
         activeStageSlot = { ...activeStageSlot, [d]: slot }
@@ -1623,20 +2250,69 @@ if (!gotLock) {
           }
         }, 160)
       },
-      setUtilSlot: (slot) => {
-        activeUtilSlot = slot
+      setRow1Slot: (slot) => {
+        if (popoutSlot) pulsePrimaryShellBeforeRetract()
+        if (activeRow1Slot !== slot && (activeRow1Slot === 'doubao' || activeRow1Slot === 'gemini')) {
+          void captureSlotSnapshot(activeRow1Slot)
+        }
+        row1ViewMode = 'accordion'
+        activeRow1Slot = slot
         popoutSlot = null
-        emitFx({ type: 'teleport', toSlot: slot })
+        emitFx({ type: 'teleport', toSlot: slot, label: `第一排主视野 → ${SLOT_LABELS[slot]}` })
+        persistPrefs()
+        syncDocking({ force: true })
+        if ((slot === 'doubao' || slot === 'gemini') && dockStatuses[slot]?.status !== 'portal') {
+          dockEngine.focusSlot(slot)
+        }
+      },
+      setRow1ViewMode: (next) => {
+        if (popoutSlot) pulsePrimaryShellBeforeRetract()
+        row1ViewMode = next
+        popoutSlot = null
+        emitFx({ type: 'warp', label: next === 'split' ? '第一排四格均分平铺' : '第一排手风琴主次联动' })
         persistPrefs()
         syncDocking({ force: true })
       },
+      setUtilSlot: (slot) => {
+        if (popoutSlot) pulsePrimaryShellBeforeRetract()
+        if (activeUtilSlot !== slot) {
+          void captureSlotSnapshot(activeUtilSlot)
+        }
+        utilViewMode = 'tabs'
+        activeUtilSlot = slot
+        popoutSlot = null
+        emitFx({ type: 'teleport', toSlot: slot, label: `第二排主视野 → ${SLOT_LABELS[slot]}` })
+        persistPrefs()
+        syncDocking({ force: true })
+        if (dockStatuses[slot]?.status !== 'portal') {
+          dockEngine.focusSlot(slot)
+        }
+      },
       setUtilViewMode: (next) => {
+        if (popoutSlot) pulsePrimaryShellBeforeRetract()
         if (next === 'split' && utilViewMode !== 'split') {
           void captureSlotSnapshot(activeUtilSlot)
         }
         utilViewMode = next
         popoutSlot = null
-        emitFx({ type: 'warp', label: next === 'split' ? '工具舱三并排自适应' : '工具舱单窗大格' })
+        emitFx({ type: 'warp', label: next === 'split' ? '第二排三并排平铺' : '第二排手风琴主次联动' })
+        persistPrefs()
+        syncDocking({ force: true })
+      },
+      setRow3Slot: (slot) => {
+        if (popoutSlot) pulsePrimaryShellBeforeRetract()
+        row3ViewMode = 'accordion'
+        activeRow3Slot = slot
+        popoutSlot = null
+        emitFx({ type: 'teleport', toSlot: slot, label: `第三排主视野 → ${SLOT_LABELS[slot]}` })
+        persistPrefs()
+        syncDocking({ force: true })
+      },
+      setRow3ViewMode: (next) => {
+        if (popoutSlot) pulsePrimaryShellBeforeRetract()
+        row3ViewMode = next
+        popoutSlot = null
+        emitFx({ type: 'warp', label: next === 'split' ? '第三排三栏均分平铺' : '第三排手风琴主次联动' })
         persistPrefs()
         syncDocking({ force: true })
       },
@@ -1653,17 +2329,55 @@ if (!gotLock) {
         syncDocking({ force: true })
       },
       setObservatoryMode,
+      setObservatoryWorld: (world) => {
+        observatoryWorld = world
+        const pairedTheme = defaultThemeForWorld(world)
+        if (theme !== pairedTheme) {
+          theme = pairedTheme
+          webViews.setThemeAndTint(theme, tintShield)
+          if (!testConfigPath) {
+            syncThemeAcrossEcosystem(projectRoot, cachedObsidianVaults, theme)
+          } else {
+            syncThemeAcrossEcosystem(projectRoot, cachedObsidianVaults, theme, { skipHostApps: true })
+          }
+        }
+        cachedCustomAvatars = scanCustomAvatars()
+        persistPrefs()
+        syncDocking()
+      },
+      setTintShield: (level) => {
+        tintShield = level
+        tintShieldExplicit = true
+        webViews.setThemeAndTint(theme, tintShield)
+        persistPrefs()
+        broadcastState()
+      },
+      syncExternalDarkTheme: () => {
+        const res = syncExternalAppsToDark(projectRoot, cachedObsidianVaults, theme)
+        broadcastState()
+        return res
+      },
       activateSingleTool,
       popoutPortal: async (slot) => {
         const closingSlot = popoutSlot && (slot === null || slot === popoutSlot) ? popoutSlot : null
         if (closingSlot) {
-          // 缩回前 1 帧抓拍真实实窗高清快照，彻底消灭缩回后空白框！
-          await captureSlotSnapshot(closingSlot)
+          // 缩回前抓拍高清快照（带 220ms 超时保护，绝不卡死缩回动作）
+          await Promise.race([
+            captureSlotSnapshot(closingSlot),
+            new Promise<void>((r) => setTimeout(r, 220))
+          ])
         }
         popoutSlot = popoutSlot === slot ? null : slot
         pillDismissed = false
+        if (closingSlot && !popoutSlot) {
+          pulsePrimaryShellBeforeRetract()
+        }
         if (popoutSlot) emitFx({ type: 'teleport', toSlot: popoutSlot, label: '聚焦弹起实窗交互' })
         syncDocking()
+        if (closingSlot && !popoutSlot) {
+          const topHwnd = dockEngine.getTopSnappedHwnd()
+          if (topHwnd) focusWindow(topHwnd)
+        }
       },
       moveReturnPill: (dx, dy, persist) => {
         if (!returnPillWin || returnPillWin.isDestroyed()) return
@@ -1681,12 +2395,20 @@ if (!gotLock) {
       },
       assembleBridge: (opts) => assembleFullBridge(opts),
       setPreset: (next) => {
+        if (observatoryMode) {
+          observatoryMode = false
+          hasActivatedDock = true
+          clearAllModalLocks()
+        }
+        if (next === 'focus-code') {
+          webViews.setGithubWebEnabled(true)
+        }
         emitFx({ type: 'warp', label: next })
         preset = next
         focus = null
         popoutSlot = null
         persistPrefs()
-        syncDocking()
+        syncDocking({ force: true })
       },
       setModeOverride: (next) => {
         modeOverride = next
@@ -1705,6 +2427,14 @@ if (!gotLock) {
         mode = nextMode
         if (needShellRebuild) {
           rebuildShellsForDisplays()
+    if (!testConfigPath) {
+      syncThemeAcrossEcosystem(projectRoot, cachedObsidianVaults, theme)
+    } else {
+      syncThemeAcrossEcosystem(projectRoot, cachedObsidianVaults, theme, { skipHostApps: true })
+    }
+    void ensureScheduledCognitiveContent(projectRoot, intelBundle).then((changed) => {
+      if (changed) broadcastState()
+    })
         } else {
           emitFx({
             type: 'warp',
@@ -1715,9 +2445,11 @@ if (!gotLock) {
         syncDocking({ force: true })
       },
       toggleFocus: (slot) => {
+        const wasPopoutOrFocus = Boolean(popoutSlot || focus)
         popoutSlot = null
         if (!slot || focus === slot) {
           focus = null
+          if (wasPopoutOrFocus) pulsePrimaryShellBeforeRetract()
         } else {
           const td = findDeckForSlot(slot)
           if (mode === 'deck' && td && td !== deck) {
@@ -1727,22 +2459,50 @@ if (!gotLock) {
           focus = slot
           emitFx({ type: 'teleport', toSlot: slot })
         }
-        syncDocking()
+        syncDocking({ force: focus === null })
       },
       restoreToBridge: () => restoreEverythingToBridge(true),
       swapMiniSlot: (slot) => {
-        const prev = miniSlot
-        miniSlot = slot === prev ? null : slot
-        emitFx({ type: 'teleport', fromSlot: prev ?? undefined, toSlot: miniSlot ?? undefined })
-        if (miniSlot && mode === 'deck') {
-          const td = findDeckForSlot(miniSlot)
-          if (td) {
-            deck = td
-            preset = 'default'
-            if (td === 1 || td === 2) activeStageSlot = { ...activeStageSlot, [td]: miniSlot }
+        if (slot === null) {
+          if (miniSlot !== null) {
+            miniSlot = null
+          } else if (slotSwapHistory.length > 0) {
+            slotSwapHistory = []
+            emitFx({ type: 'warp', label: '↺ 已恢复默认 11 板块排布' })
           }
+          syncDocking({ force: true })
+          return
         }
-        syncDocking()
+        const prev = miniSlot
+        if (!prev) {
+          miniSlot = slot
+          emitFx({ type: 'teleport', toSlot: slot, label: `已选定互换起点：${SLOT_LABELS[slot]}` })
+          if (mode === 'deck') {
+            const td = findDeckForSlot(slot)
+            if (td) {
+              deck = td
+              preset = 'default'
+              if (td === 1 || td === 2) activeStageSlot = { ...activeStageSlot, [td]: slot }
+            }
+          }
+          syncDocking()
+          return
+        }
+        if (prev === slot) {
+          miniSlot = null
+          broadcastState()
+          return
+        }
+        const pair: [SlotId, SlotId] = [prev, slot]
+        slotSwapHistory = [...slotSwapHistory, pair].slice(-24)
+        miniSlot = null
+        emitFx({
+          type: 'teleport',
+          fromSlot: prev,
+          toSlot: slot,
+          label: `⇄ ${SLOT_LABELS[prev]} 与 ${SLOT_LABELS[slot]} 已互换位置`
+        })
+        syncDocking({ force: true })
       },
       redockAll: () => syncDocking({ force: true }),
       snapSlotBack: async (slot) => {
@@ -1751,8 +2511,27 @@ if (!gotLock) {
         syncDocking()
       },
       focusSlot: (slot) => {
+        clearAllModalLocks()
+        if (observatoryMode) {
+          observatoryMode = false
+          hasActivatedDock = true
+        }
+        if (mode === 'panorama') {
+          if (slot === 'doubao' || slot === 'gemini') {
+            row1ViewMode = 'accordion'
+            activeRow1Slot = slot
+            syncDocking({ force: true })
+          } else if (slot === 'obsidian') {
+            utilViewMode = 'tabs'
+            activeUtilSlot = 'obsidian'
+            syncDocking({ force: true })
+          } else {
+            syncDocking()
+          }
+        }
         if (dockStatuses[slot]?.status === 'portal') {
           popoutSlot = slot
+          pillDismissed = false
           emitFx({ type: 'teleport', toSlot: slot, label: '展开实窗交互' })
           syncDocking()
         } else {
@@ -1765,17 +2544,36 @@ if (!gotLock) {
       },
       launchSlot: (slot) => launchSlotWithPoll(slot),
       dispatchText: performDispatch,
+      dispatchDualAi: performDualAiDispatch,
       postBoardNote: (text, to = '全体舰桥', ensembleId) => {
         if (!text.trim()) return
         board.append({ from: '指挥官', to, ensembleId, kind: 'system', text: text.trim(), status: 'queued' })
         broadcastState()
       },
       advanceBoardStatus: (id) => {
-        board.advanceStatus(id)
+        const prevStatus = board.list(60).find((b) => b.id === id)?.status
+        const updated = board.advanceStatus(id)
+        if (prevStatus && prevStatus !== 'done' && updated?.status === 'done') {
+          const fly = recordWorkFlywheelEvent(projectRoot, {
+            kind: 'task-done',
+            title: updated.title ?? updated.text.slice(0, 32)
+          })
+          worldProgress = fly.progress
+          emitFx({ type: 'handoff', label: fly.rewardSummary })
+        }
         broadcastState()
       },
       updateBoardStatus: (id, status: BoardStatus) => {
-        board.updateStatus(id, status)
+        const prevStatus = board.list(60).find((b) => b.id === id)?.status
+        const updated = board.updateStatus(id, status)
+        if (prevStatus && prevStatus !== 'done' && updated?.status === 'done') {
+          const fly = recordWorkFlywheelEvent(projectRoot, {
+            kind: 'task-done',
+            title: updated.title ?? updated.text.slice(0, 32)
+          })
+          worldProgress = fly.progress
+          emitFx({ type: 'handoff', label: fly.rewardSummary })
+        }
         broadcastState()
       },
       deleteBoardEntry: (id) => {
@@ -1795,11 +2593,80 @@ if (!gotLock) {
       dispatchAutoTriage,
       triggerEnsemble: triggerEnsembleAction,
       openObsidianVault: async (vaultName) => {
+        if (!observatoryMode) {
+          if (mode === 'panorama' && utilViewMode === 'tabs' && activeUtilSlot !== 'obsidian') {
+            activeUtilSlot = 'obsidian'
+            popoutSlot = null
+            syncDocking({ force: true })
+          }
+          if (dockStatuses.obsidian?.status === 'portal') {
+            popoutSlot = 'obsidian'
+            pillDismissed = false
+            syncDocking()
+          }
+        }
         await shell.openExternal(`obsidian://open?vault=${encodeURIComponent(vaultName)}`)
+      },
+      openObsidianNote: async (vaultName, relPath) => {
+        if (!observatoryMode) {
+          if (mode === 'panorama' && utilViewMode === 'tabs' && activeUtilSlot !== 'obsidian') {
+            activeUtilSlot = 'obsidian'
+            popoutSlot = null
+            syncDocking({ force: true })
+          }
+          if (dockStatuses.obsidian?.status === 'portal') {
+            popoutSlot = 'obsidian'
+            pillDismissed = false
+            syncDocking()
+          }
+        }
+        await shell.openExternal(buildObsidianFileUri(vaultName, relPath))
+      },
+      saveIntelToObsidian: async (req) => {
+        const normTarget = path.resolve(req.vaultPath).toLowerCase()
+        const matchedVault = cachedObsidianVaults.find(
+          (v) => path.resolve(v.path).toLowerCase() === normTarget
+        )
+        if (!matchedVault) {
+          return { ok: false, detail: '目标路径不在星桥已识别的 Obsidian 知识库列表中' }
+        }
+        const saved = saveIntelNoteToVault(matchedVault.path, req)
+        if (saved.ok) {
+          cachedObsidianVaults = discoverObsidianVaults(loaded.config.apps.obsidian?.vaults ?? [])
+          const fly = recordWorkFlywheelEvent(projectRoot, {
+            kind: 'obsidian-note',
+            title: req.title,
+            vaultName: matchedVault.name
+          })
+          worldProgress = fly.progress
+          board.append({
+            from: '情报雷达',
+            to: `Obsidian (${matchedVault.name})`,
+            ensembleId: 'obsidian',
+            kind: 'intel',
+            title: `已入库：${req.title.slice(0, 44)}`,
+            text: `${saved.detail}\n链接：${req.url}`,
+            status: 'done',
+            riskLevel: 'L1',
+            resolution: saved.detail,
+            link: req.url
+          })
+          emitFx({
+            type: 'handoff',
+            toSlot: 'obsidian',
+            label: `📥 已存入 ${matchedVault.name}`
+          })
+          broadcastState()
+        }
+        return saved
       },
       openExternal: async (target) => {
         const clean = (target || '').trim()
         if (!clean || clean.startsWith('\\\\')) return
+        if (/^obsidian:\/\/open\?/i.test(clean)) {
+          await shell.openExternal(clean)
+          return
+        }
         if (/^https?:\/\//i.test(clean)) {
           try {
             const u = new URL(clean)
@@ -1844,8 +2711,37 @@ if (!gotLock) {
         }
       },
       reloadWebSlot: (slot) => webViews.reload(slot),
+      navWebSlot: (slot, action) => webViews.navigate(slot, action),
       setXListUrl: (url) => {
         loaded.config.web.xList = url.trim()
+        saveLocalWebUrls(
+          projectRoot,
+          {
+            ...loaded.config.web,
+            minutesUrl: loaded.config.apps.feishu?.minutesUrl ?? ''
+          },
+          loaded.machine
+        )
+        persistPrefs()
+        syncDocking()
+      },
+      saveWebUrls: (urls) => {
+        loaded.config.web = {
+          feishuWiki: urls.feishuWiki.trim(),
+          githubHome: urls.githubHome.trim(),
+          xList: urls.xList.trim()
+        }
+        if (urls.minutesUrl !== undefined && loaded.config.apps.feishu) {
+          loaded.config.apps.feishu.minutesUrl = urls.minutesUrl.trim()
+        }
+        saveLocalWebUrls(
+          projectRoot,
+          {
+            ...loaded.config.web,
+            minutesUrl: loaded.config.apps.feishu?.minutesUrl
+          },
+          loaded.machine
+        )
         persistPrefs()
         syncDocking()
       },
@@ -1905,7 +2801,7 @@ if (!gotLock) {
           pausedSenders.delete(senderId)
         }
         const nowOpen = isModalOpen()
-        webViews.setOverlayPaused(nowOpen)
+        webViews.setOverlayPaused(nowOpen || popoutSlot !== null)
         // 先脉冲升顶外壳越过任意前景原生窗（如飞书/豆包/Gemini），再由 syncDocking 把全部实窗压至壳后，100% 零遮挡！
         if (!wasOpen && nowOpen && shells[0] && !shells[0].win.isDestroyed()) {
           pulseShellToForeground(shells[0].win, true)
@@ -1922,29 +2818,80 @@ if (!gotLock) {
       refreshIntel: refreshIntelData,
       refreshProjects: refreshProjectData,
       reconnectVpn: async () => {
-        vpnState = { status: 'connecting', detail: '正在重连英国节点...' }
+        vpnState = { status: 'connecting', detail: '正在实测代理延迟...' }
         broadcastState()
-        vpnState = await connectPreferredVpn(loaded.config.vpn, true)
+        vpnState = await getVpnStatus(loaded.config.vpn, true)
+        if (vpnState.status !== 'ok') {
+          vpnState = await connectPreferredVpn(loaded.config.vpn, false)
+        }
         broadcastState()
       },
-      openRepoInDesktop: (repoPath) =>
-        openRepoInGitHubDesktop(repoPath, loaded.config.apps.githubDesktop?.exe ?? ''),
+      probeVpn: async (action = 'probe') => {
+        if (action === 'wake') {
+          const woke = await wakeStandaloneVpnApp(loaded.config.vpn)
+          vpnState = await getVpnStatus(loaded.config.vpn, true)
+          broadcastState()
+          return { ok: woke.ok, detail: woke.detail, delay: vpnState.delay }
+        }
+        vpnState = { ...vpnState, status: 'connecting', detail: '正在实测代理外网延迟...' }
+        broadcastState()
+        vpnState = await getVpnStatus(loaded.config.vpn, true)
+        if (vpnState.status !== 'ok') {
+          vpnState = await connectPreferredVpn(loaded.config.vpn, false)
+        }
+        broadcastState()
+        const detail =
+          vpnState.status === 'ok'
+            ? `🟢 ${vpnState.node ?? '代理在线'}${vpnState.delay ? ` · 实测 ${vpnState.delay}ms` : ' · 本地端口已就绪'}`
+            : `⚠ ${vpnState.detail ?? '代理未就绪（右键可唤起客户端）'}`
+        return { ok: vpnState.status === 'ok', detail, delay: vpnState.delay }
+      },
+      openRepoInDesktop: (repoPath) => openRepoInDesktopManaged(repoPath),
       openMinutes: async () => {
-        emitFx({ type: 'warp', label: '飞书妙记' })
-        deck = 4
+        if (observatoryMode) {
+          observatoryMode = false
+          hasActivatedDock = true
+          clearAllModalLocks()
+        }
+        emitFx({ type: 'warp', toSlot: 'feishuMinutes', label: '飞书妙记' })
+        if (mode === 'deck') {
+          deck = 4
+        } else if (mode === 'panorama') {
+          utilViewMode = 'tabs'
+          activeUtilSlot = 'feishuMinutes'
+        }
         preset = 'default'
         focus = null
-        syncDocking()
-        const focused = dockEngine.focusSlot('feishuMinutes')
+        popoutSlot = null
+        syncDocking({ force: true })
+        let focused = false
+        if (dockStatuses.feishuMinutes?.status === 'portal') {
+          popoutSlot = 'feishuMinutes'
+          pillDismissed = false
+          syncDocking()
+          focused = true
+        } else {
+          focused = dockEngine.focusSlot('feishuMinutes')
+        }
+        if (!focused && !isNoLaunchMode && !isSmokeMode) {
+          launchSlotWithPoll('feishuMinutes')
+        }
         const mUrl = loaded.config.apps.feishu?.minutesUrl ?? ''
         if (!focused && /^https?:\/\//i.test(mUrl) && !mUrl.includes('<your-tenant>')) {
           await shell.openExternal(mUrl)
         }
       },
       setTheme: (next) => {
-        theme = next
+        theme = normalizeThemeId(next)
+        observatoryWorld = defaultWorldForTheme(theme)
+        webViews.setThemeAndTint(theme, tintShield)
+        if (!testConfigPath) {
+          syncThemeAcrossEcosystem(projectRoot, cachedObsidianVaults, theme)
+        } else {
+          syncThemeAcrossEcosystem(projectRoot, cachedObsidianVaults, theme, { skipHostApps: true })
+        }
         persistPrefs()
-        broadcastState()
+        syncDocking()
       },
       setFxTier: (next) => {
         fxTier = next
@@ -1979,7 +2926,7 @@ if (!gotLock) {
         syncDocking({ force: true })
         startMagnetWatcher()
       },
-      rerunBoot: () => void runBootSequence(),
+      rerunBoot: () => void runBootSequence(true),
       windowAction: (win, action) => {
         if (action === 'quit') {
           quitCleanly()
@@ -1993,22 +2940,344 @@ if (!gotLock) {
         } else if (action === 'close') {
           hideToTray()
         }
-      }
+      },
+      probeLocalAi: async () => {
+        const res = await probeLocalAiHealth(true)
+        broadcastState()
+        return res
+      },
+      startLocalOllama: async () => {
+        const res = startLocalOllamaDaemon()
+        setTimeout(() => {
+          void probeLocalAiHealth(true).then(() => broadcastState())
+        }, 1600)
+        return res
+      },
+      pickAndTranscribeAudio: async () => {
+        const res = await dialog.showOpenDialog(shells[0]?.win, {
+          title: '选择要由本地 RTX 5070 Ti (faster-whisper CUDA) 极速转写的音视频文件',
+          properties: ['openFile'],
+          filters: [
+            {
+              name: '音视频媒体文件',
+              extensions: ['mp3', 'm4a', 'wav', 'aac', 'flac', 'ogg', 'webm', 'mp4', 'mkv', 'mov']
+            }
+          ]
+        })
+        if (res.canceled || !res.filePaths[0]) {
+          return { ok: false, text: '', markdown: '', sourceName: '', engine: 'whisper', detail: '已取消选择' }
+        }
+        const tr = await transcribeMediaWithWhisper(res.filePaths[0])
+        if (tr.ok) {
+          const fly = recordWorkFlywheelEvent(projectRoot, {
+            kind: 'whisper-transcribe',
+            title: tr.sourceName
+          })
+          worldProgress = fly.progress
+          emitFx({ type: 'handoff', toSlot: 'feishuMinutes', label: fly.rewardSummary })
+          broadcastState()
+        }
+        return tr
+      },
+      transcribeMicAudio: async (audioBytes, extHint) => {
+        const tr = await transcribeMicBufferWithWhisper(audioBytes, extHint)
+        if (tr.ok) {
+          const fly = recordWorkFlywheelEvent(projectRoot, {
+            kind: 'whisper-transcribe',
+            title: '星桥在线麦克风速记'
+          })
+          worldProgress = fly.progress
+          emitFx({ type: 'handoff', toSlot: 'feishuMinutes', label: fly.rewardSummary })
+          broadcastState()
+        }
+        return tr
+      },
+      pickAndIngestDocling: async (vaultPath) => {
+        const normTarget = path.resolve(vaultPath).toLowerCase()
+        const matchedVault = cachedObsidianVaults.find(
+          (v) => path.resolve(v.path).toLowerCase() === normTarget
+        )
+        if (!matchedVault) {
+          return {
+            ok: false,
+            title: '',
+            markdownPreview: '',
+            engine: 'docling',
+            detail: '目标路径不在星桥已识别的 Obsidian 知识库列表中'
+          }
+        }
+        const res = await dialog.showOpenDialog(shells[0]?.win, {
+          title: `选择要由 Docling CUDA 提纯并归档至「${matchedVault.name}」的文档`,
+          properties: ['openFile'],
+          filters: [
+            {
+              name: 'PDF / Office / 网页 / Markdown 文档',
+              extensions: ['pdf', 'docx', 'pptx', 'xlsx', 'html', 'htm', 'md', 'txt', 'csv']
+            }
+          ]
+        })
+        if (res.canceled || !res.filePaths[0]) {
+          return { ok: false, title: '', markdownPreview: '', engine: 'docling', detail: '已取消选择' }
+        }
+        const ing = await ingestDocumentToObsidianWithDocling(res.filePaths[0], matchedVault.path)
+        if (ing.ok) {
+          cachedObsidianVaults = discoverObsidianVaults(loaded.config.apps.obsidian?.vaults ?? [])
+          const fly = recordWorkFlywheelEvent(projectRoot, {
+            kind: 'docling-ingest',
+            title: ing.title,
+            vaultName: matchedVault.name
+          })
+          worldProgress = fly.progress
+          emitFx({ type: 'handoff', toSlot: 'obsidian', label: fly.rewardSummary })
+          broadcastState()
+        }
+        return ing
+      },
+      suggestSmartCommit: (repoPath) => generateSmartCommitMessage(repoPath),
+      setPanoSplitWeights: (patch) => {
+        if (patch.rowWeights === null) panoRowWeights = undefined
+        else if (patch.rowWeights) panoRowWeights = patch.rowWeights
+        if (patch.commandWidthFrac === null) commandWidthFrac = undefined
+        else if (typeof patch.commandWidthFrac === 'number') commandWidthFrac = patch.commandWidthFrac
+        persistPrefs()
+        syncDocking({ force: true })
+      },
+      readCustomAvatarModel: async (role) => {
+        const assets = scanCustomAvatars()
+        cachedCustomAvatars = assets
+        const fileName = role === 'commander' ? assets.commanderModel : assets.femaleAiModel
+        if (!fileName) return { ok: false }
+        const fullPath = path.resolve(assets.avatarDir, path.basename(fileName))
+        if (!fullPath.toLowerCase().startsWith(path.resolve(assets.avatarDir).toLowerCase()) || !fs.existsSync(fullPath)) {
+          return { ok: false }
+        }
+        const stat = fs.statSync(fullPath)
+        if (stat.size <= 0 || stat.size > 120 * 1024 * 1024) return { ok: false }
+        const buf = fs.readFileSync(fullPath)
+        return {
+          ok: true,
+          fileName: path.basename(fullPath),
+          ext: path.extname(fullPath).toLowerCase(),
+          bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
+        }
+      },
+      saveMarsFacilityLevel: (facilityId, level) => {
+        worldProgress = persistMarsFacilityUpgrade(projectRoot, facilityId, level)
+        broadcastState()
+        return worldProgress
+      },
+      pickAppExeDialog: async (appId) => {
+        const isVpn = appId === 'vpn'
+        if (!isVpn && !loaded.config.apps[appId]) {
+          return { ok: false, detail: '未知的软件配置项' }
+        }
+        const label = isVpn ? '独立网络代理客户端' : loaded.config.apps[appId].label
+        const res = await dialog.showOpenDialog(shells[0]?.win, {
+          title: `选择「${label}」的可执行文件 (.exe)`,
+          properties: ['openFile'],
+          filters: [{ name: 'Windows 可执行程序', extensions: ['exe', 'bat', 'cmd'] }]
+        })
+        if (res.canceled || !res.filePaths[0]) {
+          return { ok: false, detail: '已取消选择路径' }
+        }
+        const picked = res.filePaths[0]
+        saveLocalAppExe(projectRoot, appId, picked, loaded.machine)
+        if (isVpn) {
+          loaded.config.vpn.exe = picked
+        } else {
+          loaded.config.apps[appId].exe = picked
+          if (appId === 'antigravity' && loaded.config.apps.antigravity2) {
+            loaded.config.apps.antigravity2.exe = picked
+          }
+        }
+        syncDocking()
+        return { ok: true, exe: picked, detail: `✓ 已更新「${label}」路径并写入本机私密配置` }
+      },
+      rebindShortcuts: () => {
+        if (!isSmokeMode) {
+          shortcutAudit = bindAllGlobalShortcuts()
+        }
+        broadcastState()
+        return shortcutAudit
+      },
+      diagnoseGitPlain: (repoPath) => {
+        const norm = path.resolve(repoPath).toLowerCase()
+        const matched = loaded.config.repos.find((r) => path.resolve(r.path).toLowerCase() === norm)
+        if (!matched) {
+          return Promise.resolve({
+            repoName: '未知仓库',
+            repoPath,
+            branch: 'main',
+            changesCount: 0,
+            aheadCount: 0,
+            behindCount: 0,
+            coreCount: 0,
+            configCount: 0,
+            categorySummaryZh: '未授权路径',
+            headlineZh: '该路径未登记在星桥仓库列表中',
+            detailExplanationZh: '',
+            riskLevel: 'clean',
+            riskLabelZh: '未授权路径',
+            blockedFiles: [],
+            changedFilesZh: [],
+            suggestedCommitZh: '',
+            options: []
+          })
+        }
+        return diagnoseGitRepoInPlainChinese(matched.path, matched.name)
+      },
+      diagnoseAllGitPlain: () => diagnoseAllGitReposInPlainChinese(loaded.config.repos),
+      executeGuidedGit: async (repoPath, optionId, customCommitZh) => {
+        const norm = path.resolve(repoPath).toLowerCase()
+        const matched = loaded.config.repos.find((r) => path.resolve(r.path).toLowerCase() === norm)
+        if (!matched) {
+          return {
+            ok: false,
+            optionId,
+            headlineZh: '拒绝操作未登记在星桥白名单中的仓库',
+            stepsLogZh: ['安全门禁拦截']
+          }
+        }
+        if (optionId === 'open-ghd-inspect') {
+          const ok = openRepoInDesktopManaged(matched.path)
+          return {
+            ok,
+            optionId,
+            headlineZh: ok ? `已在 GitHub Desktop 打开《${matched.name}》` : '未找到 GitHub Desktop',
+            stepsLogZh: ['已唤起可视化对比视图']
+          }
+        }
+        const res = await executeGuidedGitOption(matched.path, optionId, customCommitZh)
+        await refreshProjectData()
+        if (res.ok && optionId !== 'fetch-only' && optionId !== 'skip-now') {
+          const fly = recordWorkFlywheelEvent(projectRoot, {
+            kind: 'git-commit',
+            title: `${matched.name} (${optionId})`
+          })
+          worldProgress = fly.progress
+          emitFx({ type: 'handoff', toSlot: 'githubDesktop', label: fly.rewardSummary })
+        }
+        broadcastState()
+        return res
+      },
+      executeBatchGuidedGit: async (plan) => {
+        const res = await executeBatchGuidedGitOptions(loaded.config.repos, plan)
+        await refreshProjectData()
+        if (res.succeededCount > 0) {
+          const fly = recordWorkFlywheelEvent(projectRoot, {
+            kind: 'git-commit',
+            title: `批量同步 ${res.succeededCount} 个仓库`
+          })
+          worldProgress = fly.progress
+          emitFx({ type: 'handoff', toSlot: 'githubDesktop', label: res.headlineZh })
+        }
+        broadcastState()
+        return res
+      },
+      pickDoclingForIngestAdvisor: async () => {
+        const res = await dialog.showOpenDialog(shells[0]?.win, {
+          title: '选择 PDF / Word / PPT / Excel / 网页文档（由 RTX 5070 Ti Docling 提纯后进入智能入库判断）',
+          properties: ['openFile'],
+          filters: [
+            {
+              name: 'PDF / Office / 网页 / Markdown 文档',
+              extensions: ['pdf', 'docx', 'pptx', 'xlsx', 'html', 'htm', 'md', 'txt', 'csv']
+            }
+          ]
+        })
+        if (res.canceled || !res.filePaths[0]) {
+          return {
+            ok: false,
+            canceled: true,
+            title: '',
+            sourceFileName: '',
+            markdownBody: '',
+            engine: 'docling',
+            detail: '已取消选择文档'
+          }
+        }
+        return extractDocumentToMarkdownWithDocling(res.filePaths[0])
+      },
+      diagnoseIngestPlain: (req) =>
+        diagnoseObsidianIngestInPlainChinese(
+          req,
+          cachedObsidianVaults,
+          undefined,
+          loaded.config.repos
+        ),
+      executeGuidedIngest: async (req) => {
+        const res = await executeGuidedObsidianIngestWithOptionalGit(
+          req,
+          cachedObsidianVaults,
+          loaded.config.repos
+        )
+        if (res.ok) {
+          cachedObsidianVaults = discoverObsidianVaults(loaded.config.apps.obsidian?.vaults ?? [])
+          if (req.autoGitSync) {
+            await refreshProjectData()
+          }
+          const fly = recordWorkFlywheelEvent(projectRoot, {
+            kind: 'obsidian-note',
+            title: req.title,
+            vaultName: res.vaultName
+          })
+          worldProgress = fly.progress
+          emitFx({
+            type: 'handoff',
+            toSlot: 'obsidian',
+            label: res.gitSyncHeadlineZh ? `${res.headlineZh} · ${res.gitSyncHeadlineZh}` : res.headlineZh
+          })
+          broadcastState()
+        }
+        return res
+      },
+      generateCognitiveArticle: async (kind) => {
+        const article =
+          kind === 'three-day-curiosity'
+            ? await generateThreeDayCuriosityArticle(projectRoot)
+            : await generateWeeklyDeepArticle(projectRoot, intelBundle)
+        emitFx({
+          type: 'warp',
+          toSlot: 'xList',
+          label: kind === 'three-day-curiosity' ? '🎲 新一篇未知奇闻已生成' : '🧠 新一期每周深度破界文已生成'
+        })
+        broadcastState()
+        return article
+      },
+      submitCognitiveReflection: async (articleId, questionId, answer) => {
+        const res = await submitCognitiveReflection(projectRoot, articleId, questionId, answer)
+        if (res.ok) {
+          const fly = recordWorkFlywheelEvent(projectRoot, {
+            kind: 'obsidian-note',
+            title: `认知思考内化 Lv.${res.nextDifficulty}`
+          })
+          worldProgress = fly.progress
+          broadcastState()
+        }
+        return res
+      },
+      askCardQuestion: (req) => askCardAiQuestion(req),
+      selectCopilotMirrorFile: (fullPath) => copilotMirror.selectFile(fullPath),
+      translateCopilotText: (text) => copilotMirror.translateTextBilingual(text),
+      translateCopilotAudioChunk: (audioBytes, extHint) =>
+        copilotMirror.translateMicAudioChunk(audioBytes, extHint),
+      clearCopilotBilingual: () => copilotMirror.clearBilingual()
     })
 
-    rebuildShellsForDisplays()
-
-    if (!isSmokeMode) {
-      tray.init(trayCallbacks)
-      tray.updateMenu(trayCallbacks, sound)
-      const scReport = registerBridgeShortcuts({
+    const bindAllGlobalShortcuts = (): ShortcutAuditInfo =>
+      registerBridgeShortcuts({
         onDeck: (d) => {
+          if (observatoryMode) {
+            observatoryMode = false
+            hasActivatedDock = true
+            clearAllModalLocks()
+          }
           emitFx({ type: 'warp', label: `甲板 ${d}` })
           deck = d
           preset = 'default'
           focus = null
           persistPrefs()
-          syncDocking()
+          syncDocking({ force: true })
         },
         onStageIndex: (idx) => {
           if (deck === 1 && stageViewMode === 'focus') {
@@ -2041,6 +3310,22 @@ if (!gotLock) {
         onToggleObservatory: () => void setObservatoryMode(!observatoryMode),
         onToggleBridgeVisibility: toggleBridgeVisibility
       })
+
+    rebuildShellsForDisplays()
+    if (!testConfigPath) {
+      syncThemeAcrossEcosystem(projectRoot, cachedObsidianVaults, theme)
+    } else {
+      syncThemeAcrossEcosystem(projectRoot, cachedObsidianVaults, theme, { skipHostApps: true })
+    }
+    void ensureScheduledCognitiveContent(projectRoot, intelBundle).then((changed) => {
+      if (changed) broadcastState()
+    })
+
+    if (!isSmokeMode) {
+      tray.init(trayCallbacks)
+      tray.updateMenu(trayCallbacks, sound)
+      const scReport = bindAllGlobalShortcuts()
+      shortcutAudit = scReport
       for (const conflict of scReport.conflicts) {
         pushNoise('shortcut', `热键占用：${conflict}`, '已被系统或其他程序占用，已安全跳过')
       }
@@ -2048,10 +3333,26 @@ if (!gotLock) {
 
     screen.on('display-added', () => {
       rebuildShellsForDisplays()
+    if (!testConfigPath) {
+      syncThemeAcrossEcosystem(projectRoot, cachedObsidianVaults, theme)
+    } else {
+      syncThemeAcrossEcosystem(projectRoot, cachedObsidianVaults, theme, { skipHostApps: true })
+    }
+    void ensureScheduledCognitiveContent(projectRoot, intelBundle).then((changed) => {
+      if (changed) broadcastState()
+    })
       syncDocking()
     })
     screen.on('display-removed', () => {
       rebuildShellsForDisplays()
+    if (!testConfigPath) {
+      syncThemeAcrossEcosystem(projectRoot, cachedObsidianVaults, theme)
+    } else {
+      syncThemeAcrossEcosystem(projectRoot, cachedObsidianVaults, theme, { skipHostApps: true })
+    }
+    void ensureScheduledCognitiveContent(projectRoot, intelBundle).then((changed) => {
+      if (changed) broadcastState()
+    })
       syncDocking()
     })
     screen.on('display-metrics-changed', () => syncDocking())
@@ -2067,12 +3368,19 @@ if (!gotLock) {
         broadcastState()
       }, 30_000)
       intelInterval = setInterval(() => void refreshIntelData(), 30 * 60_000)
+      cognitiveInterval = setInterval(() => {
+        void ensureScheduledCognitiveContent(projectRoot, intelBundle).then((changed) => {
+          if (changed) broadcastState()
+        })
+      }, 30 * 60_000)
     }
   })
 
   app.on('before-quit', () => {
     quitting = true
     clearAssembleTimers()
+    copilotMirror.stopWatching()
+    if (cognitiveInterval) clearInterval(cognitiveInterval)
     if (magnetInterval) clearInterval(magnetInterval)
     if (gitInterval) clearInterval(gitInterval)
     if (vpnInterval) clearInterval(vpnInterval)

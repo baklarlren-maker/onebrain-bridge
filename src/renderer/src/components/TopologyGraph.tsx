@@ -1,10 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   BOARD_STATUS_LABELS,
+  ROW1_SLOTS,
+  ROW3_SLOTS,
+  UTIL_SLOTS,
   type DeckId,
   type NativeSlotId,
   type ProjectCardData,
-  type SlotId
+  type Row1SlotId,
+  type Row3SlotId,
+  type SlotId,
+  type UtilSlotId
 } from '@shared/types'
 import { useBridgeStore } from '../store/useBridgeStore'
 import { playSfx } from '../sound'
@@ -15,12 +21,14 @@ interface Props {
   onJumpSlot?: (slot: SlotId) => void
 }
 
-type NodeGroup = 'human' | 'ai' | 'project' | 'knowledge' | 'shared'
-type LayoutStyle = 'force' | 'orbital' | 'hierarchy'
+type NodeGroup = 'human' | 'ai' | 'shared' | 'knowledge' | 'project'
+type LayoutStyle = 'hierarchy' | 'force' | 'orbital'
 
 interface TopoNode {
   id: string
   label: string
+  subBadge?: string
+  layer: 1 | 2 | 3 | 4 | 5
   group: NodeGroup
   ax: number
   ay: number
@@ -29,6 +37,7 @@ interface TopoNode {
   vx: number
   vy: number
   r: number
+  pillW: number
   detail: string
   status: 'online' | 'warn' | 'offline' | 'shared' | 'project'
   statusLabel: string
@@ -44,7 +53,7 @@ interface TopoNode {
 interface TopoEdge {
   from: string
   to: string
-  kind: 'human' | 'ensemble' | 'shared'
+  kind: 'human' | 'ensemble' | 'shared' | 'repo'
   active: boolean
   weight: number
 }
@@ -52,79 +61,84 @@ interface TopoEdge {
 const GROUP_COLORS: Record<NodeGroup, string> = {
   human: '#34d399',
   ai: '#38bdf8',
-  project: '#a78bfa',
+  shared: '#f87171',
   knowledge: '#60a5fa',
-  shared: '#f87171'
+  project: '#a78bfa'
 }
 
 const GROUP_LABELS: Record<'all' | NodeGroup, string> = {
-  all: '全部',
-  human: '指挥官',
-  ai: 'AI舰队',
-  shared: 'Shared编队',
-  project: '子项目',
-  knowledge: '知识代码'
+  all: '全部节点',
+  human: 'L1 决策与总控',
+  ai: 'L2 AI双引擎',
+  shared: 'L3 共享任务流',
+  knowledge: 'L4 8库与情报',
+  project: 'L5 主力GitHub仓'
 }
 
+const LAYER_BANDS: Array<{ layer: 1 | 2 | 3 | 4 | 5; y: number; title: string; color: string }> = [
+  { layer: 1, y: 46, title: 'L1 · 指挥官与反重力总控中枢', color: '#34d399' },
+  { layer: 2, y: 120, title: 'L2 · AI 专职双引擎（双发赛马 & M8挑刺）', color: '#38bdf8' },
+  { layer: 3, y: 194, title: 'L3 · METR 共享任务板与自动化编队总线', color: '#f87171' },
+  { layer: 4, y: 268, title: 'L4 · 多 Obsidian 知识库集群 × 飞书 × 六路情报层', color: '#60a5fa' },
+  { layer: 5, y: 344, title: 'L5 · 全部主力 GitHub 代码与内容仓库层', color: '#a78bfa' }
+]
+
 const AI_DISPATCH_SLOTS = new Set<NativeSlotId>(['command', 'doubao', 'gemini', 'antigravity2'])
-const W = 420
-const H = 286
+const W = 650
+const H = 388
 const CX = W / 2
 const CY = H / 2
 
-/** 计算不同布局模式下的目标语义锚点 */
 function computeAnchor(
   style: LayoutStyle,
-  node: { id: string; group: NodeGroup; forceX: number; forceY: number },
-  groupIdx: number,
-  groupTotal: number
+  layer: 1 | 2 | 3 | 4 | 5,
+  idxInLayer: number,
+  totalInLayer: number,
+  forceX: number,
+  forceY: number
 ): { ax: number; ay: number } {
   if (style === 'force') {
-    return { ax: node.forceX, ay: node.forceY }
+    return { ax: forceX, ay: forceY }
   }
 
   if (style === 'orbital') {
-    if (node.id === 'commander') return { ax: CX, ay: CY - 18 }
-    if (node.id === 'command') return { ax: CX, ay: CY + 14 }
-    if (node.group === 'ai') {
-      const ang = -Math.PI * 0.85 + (groupIdx / Math.max(1, groupTotal - 1)) * (Math.PI * 0.65)
-      return { ax: CX + Math.cos(ang) * 96, ay: CY + Math.sin(ang) * 74 }
+    if (layer === 1) {
+      return { ax: idxInLayer === 0 ? CX - 48 : CX + 48, ay: CY }
     }
-    if (node.group === 'shared') {
-      const ang = Math.PI * 0.12 + (groupIdx / Math.max(1, groupTotal)) * Math.PI * 0.76
-      return { ax: CX + Math.cos(ang) * 94, ay: CY + Math.sin(ang) * 76 }
+    const radiusMap: Record<number, { rx: number; ry: number; start: number; span: number }> = {
+      2: { rx: 122, ry: 74, start: -Math.PI * 0.8, span: Math.PI * 0.6 },
+      3: { rx: 158, ry: 98, start: -Math.PI * 0.15, span: Math.PI * 0.9 },
+      4: { rx: 226, ry: 128, start: -Math.PI * 0.88, span: Math.PI * 0.76 },
+      5: { rx: 246, ry: 138, start: Math.PI * 0.12, span: Math.PI * 0.76 }
     }
-    if (node.group === 'knowledge') {
-      const ang = -Math.PI * 0.35 + (groupIdx / Math.max(1, groupTotal - 1)) * (Math.PI * 0.72)
-      return { ax: CX + Math.cos(ang) * 164, ay: CY + Math.sin(ang) * 112 }
-    }
-    // project outer bottom-left arc
-    const ang = Math.PI * 0.58 + (groupIdx / Math.max(1, groupTotal - 1)) * (Math.PI * 0.62)
-    return { ax: CX + Math.cos(ang) * 162, ay: CY + Math.sin(ang) * 114 }
+    const cfg = radiusMap[layer]
+    const t = totalInLayer <= 1 ? 0.5 : idxInLayer / (totalInLayer - 1)
+    const ang = cfg.start + t * cfg.span
+    return { ax: CX + Math.cos(ang) * cfg.rx, ay: CY + Math.sin(ang) * cfg.ry }
   }
 
-  // hierarchy（致敬 METR 顶到底 4 层指挥链）
-  const spread = (idx: number, total: number, pad = 42): number => {
-    if (total <= 1) return CX
-    return pad + (idx / (total - 1)) * (W - pad * 2)
+  // 默认最清晰：五层语义分层架构（零缠绕、零文字截断）
+  const bandY = LAYER_BANDS.find((b) => b.layer === layer)?.y ?? 160
+  if (totalInLayer <= 1) return { ax: CX, ay: bandY }
+  const padX = layer === 5 ? 74 : layer === 2 ? 175 : 88
+  const span = W - padX * 2
+  return {
+    ax: padX + (idxInLayer / (totalInLayer - 1)) * span,
+    ay: bandY
   }
-  if (node.id === 'commander') return { ax: CX, ay: 22 }
-  if (node.id === 'command') return { ax: CX, ay: 68 }
-  if (node.group === 'ai') return { ax: spread(groupIdx, groupTotal, 56), ay: 118 }
-  if (node.group === 'shared') return { ax: spread(groupIdx, groupTotal, 46), ay: 172 }
-  if (node.group === 'knowledge') return { ax: spread(groupIdx, groupTotal, 46), ay: 222 }
-  return { ax: spread(groupIdx, groupTotal, 58), ay: 262 }
 }
 
 /**
- * 星桥指挥星图 v2（全交互式 METR 多智能体编队指挥视图）：
- * - 三模式一键切换：力导向星团 / 同心星轨 / METR 指挥层级；
- * - 实时在线状态光环 + 任务板真实流量加权弧线 + 拖拽固定节点与解锁重排；
- * - 侧栏小窗与全屏展开均内置节点检视与实操指令（聚焦/启动/吸回/放大/触发共享编队/直连光束派单）。
+ * 星桥全链路五层语义星图 v4.9（根治文字截断、补齐全部 5 大 GitHub 仓与 8 大 Obsidian 库、移除无效死节点）：
+ * - 默认采用「🏛 五层清晰架构视图」（L1 指挥与总控 → L2 AI双引擎 → L3 METR任务总线 → L4 8库与六路情报 → L5 全部5大GitHub主力仓）；
+ * - 全部节点采用高对比宽幅胶囊名牌，100% 完整展示项目全名与实时 Git 变更/在线徽章，彻底消灭 `...` 截断；
+ * - 单击节点在右侧检视并直连派单；双击节点直接关闭弹窗并在外层三排手风琴中放大对应板块！
  */
-export const TopologyGraph: React.FC<Props> = ({ expanded = false, onJumpDeck }) => {
+export const TopologyGraph: React.FC<Props> = ({ expanded = false, onJumpDeck, onJumpSlot }) => {
+  const mode = useBridgeStore((s) => s.state?.mode ?? 'panorama')
   const dock = useBridgeStore((s) => s.state?.dock)
   const projects = useBridgeStore((s) => s.state?.projects ?? [])
+  const obsidianVaults = useBridgeStore((s) => s.state?.obsidianVaults ?? [])
   const intel = useBridgeStore((s) => s.state?.intel)
   const board = useBridgeStore((s) => s.state?.board ?? [])
   const ensembles = useBridgeStore((s) => s.state?.ensembles ?? [])
@@ -133,17 +147,17 @@ export const TopologyGraph: React.FC<Props> = ({ expanded = false, onJumpDeck })
   const selectedNode = useBridgeStore((s) => s.selectedEnsembleNode)
   const setSelectedNode = useBridgeStore((s) => s.setSelectedEnsembleNode)
   const setTopoExpanded = useBridgeStore((s) => s.setTopoExpanded)
+  const setGitModalRepoPath = useBridgeStore((s) => s.setGitModalRepoPath)
   const flashToast = useBridgeStore((s) => s.flashToast)
 
   const [hoverId, setHoverId] = useState<string | null>(null)
-  const [layoutStyle, setLayoutStyle] = useState<LayoutStyle>('force')
+  const [layoutStyle, setLayoutStyle] = useState<LayoutStyle>('hierarchy')
   const [groupFilter, setGroupFilter] = useState<'all' | NodeGroup>('all')
   const [searchText, setSearchText] = useState('')
   const [zoom, setZoom] = useState(1)
   const [pan, setPan] = useState({ x: 0, y: 0 })
   const [quickPrompt, setQuickPrompt] = useState('')
   const [sending, setSending] = useState(false)
-  const [pulseTarget, setPulseTarget] = useState<string | null>(null)
   const [, setTick] = useState(0)
 
   const svgRef = useRef<SVGSVGElement | null>(null)
@@ -161,26 +175,44 @@ export const TopologyGraph: React.FC<Props> = ({ expanded = false, onJumpDeck })
   } | null>(null)
   const rafRef = useRef<number>(0)
 
+  const jumpAndExpandSlot = (slot?: SlotId, deck?: DeckId): void => {
+    if (!slot) return
+    setTopoExpanded(false)
+    void window.starbridge.setObservatoryMode(false)
+    if (onJumpSlot) {
+      onJumpSlot(slot)
+      return
+    }
+    if (mode === 'panorama') {
+      if (ROW1_SLOTS.includes(slot as Row1SlotId)) {
+        void window.starbridge.setRow1Slot(slot as Row1SlotId)
+      } else if (UTIL_SLOTS.includes(slot as UtilSlotId)) {
+        void window.starbridge.setUtilSlot(slot as UtilSlotId)
+      } else if (ROW3_SLOTS.includes(slot as Row3SlotId)) {
+        void window.starbridge.setRow3Slot(slot as Row3SlotId)
+      } else {
+        void window.starbridge.toggleFocus(slot)
+      }
+      flashToast(`⊞ 已在三排手风琴将「${slot}」放大为主视野`)
+    } else if (deck && onJumpDeck) {
+      onJumpDeck(deck)
+    }
+  }
+
   const graphSpec = useMemo(() => {
     const slotStatus = (slot: NativeSlotId): { status: TopoNode['status']; label: string; online: boolean } => {
       const d = dock?.[slot]
-      if (!d || d.status === 'missing') return { status: 'offline', label: '未启动', online: false }
-      if (d.status === 'docked' || d.status === 'hidden') return { status: 'online', label: '已吸附在线', online: true }
-      if (d.status === 'maximized') return { status: 'warn', label: '原生全屏中', online: true }
-      if (d.status === 'free') return { status: 'warn', label: '自由脱壳中', online: true }
-      return { status: 'warn', label: '运行中(建议大格)', online: true }
+      if (!d || d.status === 'missing') return { status: 'offline', label: '待启动', online: false }
+      if (d.status === 'docked' || d.status === 'hidden' || d.status === 'portal' || d.status === 'popout') {
+        return { status: 'online', label: '实时在线', online: true }
+      }
+      if (d.status === 'maximized') return { status: 'warn', label: '全屏中', online: true }
+      return { status: 'warn', label: '自由脱壳', online: true }
     }
 
     const intelCount = (intel?.trending.length ?? 0) + (intel?.radar.length ?? 0)
+    const openTaskCount = board.filter((b) => b.status !== 'done').length
     const sharedList = ensembles.filter((e) => e.role === 'shared')
-
-    // 统计任务板中各节点真实消息流量
-    const trafficMap = new Map<string, number>()
-    for (const b of board) {
-      const k = (b.ensembleId ?? b.to ?? '').toLowerCase()
-      trafficMap.set(k, (trafficMap.get(k) ?? 0) + 1)
-    }
-    const getTraffic = (key: string): number => trafficMap.get(key.toLowerCase()) ?? 0
 
     const cmdSt = slotStatus('command')
     const doubaoSt = slotStatus('doubao')
@@ -190,46 +222,58 @@ export const TopologyGraph: React.FC<Props> = ({ expanded = false, onJumpDeck })
     const obsSt = slotStatus('obsidian')
     const ghSt = slotStatus('githubDesktop')
 
-    type RawNode = Omit<TopoNode, 'ax' | 'ay' | 'x' | 'y' | 'vx' | 'vy'> & {
+    type RawSpec = Omit<TopoNode, 'ax' | 'ay' | 'x' | 'y' | 'vx' | 'vy'> & {
       forceX: number
       forceY: number
     }
 
-    const rawNodes: RawNode[] = [
+    const rawNodes: RawSpec[] = [
+      // L1: 指挥官 + 反重力总控
       {
         id: 'commander',
-        label: '指挥官',
+        label: '👨‍✈️ 指挥官 (HITL)',
+        subBadge: '人工确认门禁',
+        layer: 1,
         group: 'human',
-        forceX: CX,
-        forceY: 22,
-        r: 10,
-        detail: '决策中枢与 HITL 人工确认（派单绝不自动回车）',
+        forceX: CX - 75,
+        forceY: 36,
+        r: 11,
+        pillW: 112,
+        detail: '最高决策中枢：派单仅粘贴不自动回车，L3 公开推送强制二次确认。',
         status: 'online',
-        statusLabel: '在线指挥',
+        statusLabel: '在线掌舵',
         pinned: true
       },
       {
         id: 'command',
-        label: '反重力总控',
+        label: '⚓ 反重力 · 总控',
+        subBadge: cmdSt.online ? '主控在线' : '待启动',
+        layer: 1,
         group: 'ai',
-        forceX: CX,
-        forceY: 72,
-        r: cmdSt.online ? 13.5 : 11,
-        detail: 'Main Ensemble · 统筹拆解任务与跨引擎调度',
+        forceX: CX + 75,
+        forceY: 38,
+        r: 13,
+        pillW: 118,
+        detail: 'Main Agent 自治核心 · L1/L2/L3 智能分诊、代码架构研发与跨窗总调度。',
         status: cmdSt.status,
         statusLabel: cmdSt.label,
         deck: 1,
         slot: 'command',
         nativeSlot: 'command'
       },
+
+      // L2: 豆包 + Gemini（仅当反重力窗口2真实运行时才动态显示，彻底杜绝无效灰圈）
       {
         id: 'doubao',
-        label: '豆包',
+        label: '💬 豆包工作引擎',
+        subBadge: doubaoSt.online ? '在线 · 左翼' : '待启动',
+        layer: 2,
         group: 'ai',
-        forceX: 74,
-        forceY: 112,
-        r: doubaoSt.online ? 11.5 : 8.5,
-        detail: 'AI 专职编队 · 中文对话、文案与视觉创意',
+        forceX: 165,
+        forceY: 102,
+        r: 12,
+        pillW: 114,
+        detail: '第一排主引擎 · 高速中文长文拆解、文案润色与 STE 双发对比左翼。',
         status: doubaoSt.status,
         statusLabel: doubaoSt.label,
         deck: 1,
@@ -238,94 +282,125 @@ export const TopologyGraph: React.FC<Props> = ({ expanded = false, onJumpDeck })
       },
       {
         id: 'gemini',
-        label: 'Gemini',
+        label: '💎 Gemini (M8审稿)',
+        subBadge: geminiSt.online ? '在线 · 右翼' : '待启动',
+        layer: 2,
         group: 'ai',
-        forceX: 112,
-        forceY: 162,
-        r: geminiSt.online ? 11.5 : 8.5,
-        detail: 'AI 专职编队 · 超长上下文、多模态梳理与 M8 交叉审稿',
+        forceX: 455,
+        forceY: 102,
+        r: 12,
+        pillW: 124,
+        detail: '第一排主引擎 · 超长上下文复核、跨模态推理与 M8 独立苛刻挑刺（P0/P1）。',
         status: geminiSt.status,
         statusLabel: geminiSt.label,
         deck: 1,
         slot: 'gemini',
         nativeSlot: 'gemini'
-      },
-      {
+      }
+    ]
+
+    if (ag2St.online) {
+      rawNodes.push({
         id: 'ag2',
-        label: '反重力2',
+        label: '🛰 反重力 · 窗口2',
+        subBadge: '并行在线',
+        layer: 2,
         group: 'ai',
-        forceX: 62,
-        forceY: 198,
-        r: ag2St.online ? 10 : 8,
-        detail: 'AI 专职编队 · 并行子会话与红蓝对抗实验',
+        forceX: CX,
+        forceY: 98,
+        r: 10.5,
+        pillW: 112,
+        detail: '并行子工程研发会话。',
         status: ag2St.status,
         statusLabel: ag2St.label,
         deck: 1,
         slot: 'antigravity2',
         nativeSlot: 'antigravity2'
-      },
-      {
-        id: 'board',
-        label: '共享留言板',
+      })
+    }
+
+    // L3: METR 共享任务板 + 4 大共享动作编队
+    rawNodes.push({
+      id: 'board',
+      label: '📋 共享任务板',
+      subBadge: `待办 ${openTaskCount} / 共 ${board.length}`,
+      layer: 3,
+      group: 'shared',
+      forceX: CX,
+      forceY: 160,
+      r: 12.5,
+      pillW: 112,
+      detail: `METR 5 状态任务总线（待派发→待确认→执行中→待验收→已结案），当前未结案 ${openTaskCount} 项。`,
+      status: 'shared',
+      statusLabel: `${openTaskCount} 待办`
+    })
+
+    sharedList.slice(0, 4).forEach((ens, i) => {
+      rawNodes.push({
+        id: ens.id,
+        label: `⚡ ${ens.shortLabel}`,
+        subBadge: '一键编队',
+        layer: 3,
         group: 'shared',
-        forceX: CX,
-        forceY: 134,
-        r: Math.min(13.5, 9 + Math.floor(board.length / 4)),
-        detail: `Shared Message Board · 5 态流转（当前 ${board.length} 条记录）`,
+        forceX: 110 + i * 135,
+        forceY: 168,
+        r: 9.5,
+        pillW: 96,
+        detail: ens.description,
         status: 'shared',
-        statusLabel: `${board.length} 条任务`
+        statusLabel: '共享动作编队',
+        deck: ens.deck,
+        slot: ens.targetSlot,
+        ensembleId: ens.id
+      })
+    })
+
+    // L4: Obsidian 8库集群 + 飞书知识库 + 飞书妙记 + GitHub Desktop + 六路科技雷达
+    rawNodes.push(
+      {
+        id: 'obsidian',
+        label: `📚 Obsidian (${obsidianVaults.length}库)`,
+        subBadge: obsSt.online ? '多库已联通' : `${obsidianVaults.length}库就绪`,
+        layer: 4,
+        group: 'knowledge',
+        forceX: 96,
+        forceY: 232,
+        r: 11.5,
+        pillW: 118,
+        detail: `已自动发现本机 ${obsidianVaults.length} 个 Obsidian 知识库：${obsidianVaults.map((v) => v.name).join('、') || '主库'}。`,
+        status: obsSt.online ? 'online' : 'project',
+        statusLabel: `${obsidianVaults.length} 个知识库`,
+        deck: 2,
+        slot: 'obsidian',
+        nativeSlot: 'obsidian'
       },
-      ...(sharedList.length > 0
-        ? sharedList.slice(0, 4).map((ens, i) => ({
-            id: ens.id,
-            label: ens.shortLabel,
-            group: 'shared' as const,
-            forceX: 164 + (i % 2) * 92,
-            forceY: 174 + Math.floor(i / 2) * 36,
-            r: 8.5,
-            detail: ens.description,
-            status: 'shared' as const,
-            statusLabel: '一键共享编队',
-            deck: ens.deck,
-            slot: ens.targetSlot,
-            ensembleId: ens.id
-          }))
-        : [
-            {
-              id: 'radar',
-              label: '情报雷达',
-              group: 'shared' as const,
-              forceX: CX,
-              forceY: 192,
-              r: Math.min(12, 8.5 + Math.floor(intelCount / 8)),
-              detail: `六路情报价值分级 · 实测 ${intelCount} 条`,
-              status: 'shared' as const,
-              statusLabel: `${intelCount} 条情报`,
-              deck: 3 as DeckId,
-              slot: 'radar' as SlotId
-            }
-          ]),
       {
         id: 'wiki',
-        label: '飞书知识库',
+        label: '📘 飞书知识库',
+        subBadge: '持久会话',
+        layer: 4,
         group: 'knowledge',
-        forceX: 338,
-        forceY: 96,
-        r: 9,
-        detail: '嵌入式持久网页会话视图（甲板②）',
+        forceX: 235,
+        forceY: 232,
+        r: 10,
+        pillW: 102,
+        detail: '第一排内嵌持久登录网页舱 + 智能防刺眼深色融色。',
         status: 'online',
-        statusLabel: '网页视图',
+        statusLabel: '网页舱就绪',
         deck: 2,
         slot: 'feishuWiki'
       },
       {
         id: 'minutes',
-        label: '飞书妙记',
+        label: '🎙 飞书妙记转写',
+        subBadge: minSt.online ? '实时在线' : '待启动',
+        layer: 4,
         group: 'knowledge',
-        forceX: 364,
-        forceY: 152,
-        r: minSt.online ? 11 : 8.5,
-        detail: '桌面端实时语音转写与纪要提炼（甲板④）',
+        forceX: 375,
+        forceY: 232,
+        r: 10.5,
+        pillW: 110,
+        detail: '第二排 1079px 宽幅语音转写与云文档三栏视图。',
         status: minSt.status,
         statusLabel: minSt.label,
         deck: 4,
@@ -333,98 +408,127 @@ export const TopologyGraph: React.FC<Props> = ({ expanded = false, onJumpDeck })
         nativeSlot: 'feishuMinutes'
       },
       {
-        id: 'obsidian',
-        label: 'Obsidian',
-        group: 'knowledge',
-        forceX: 322,
-        forceY: 192,
-        r: obsSt.online ? 11 : 9,
-        detail: '本地多库知识图谱与一键切库',
-        status: obsSt.status,
-        statusLabel: obsSt.label,
-        deck: 2,
-        slot: 'obsidian',
-        nativeSlot: 'obsidian'
-      },
-      {
         id: 'github',
-        label: 'GitHub',
+        label: '🖥 GitHub Desktop',
+        subBadge: ghSt.online ? 'Diff在线' : '多仓实况卡',
+        layer: 4,
         group: 'knowledge',
-        forceX: 358,
-        forceY: 236,
-        r: ghSt.online ? 10.5 : 8.5,
-        detail: 'GitHub Desktop + 主页 + 飙升雷达',
-        status: ghSt.status,
-        statusLabel: ghSt.label,
+        forceX: 495,
+        forceY: 232,
+        r: 10.5,
+        pillW: 118,
+        detail: '第二排本地多仓文件变更监控、行级 Diff 审查与零泄露提交。',
+        status: ghSt.online ? 'online' : 'project',
+        statusLabel: ghSt.online ? '在线' : '活卡监控中',
         deck: 2,
         slot: 'githubDesktop',
         nativeSlot: 'githubDesktop'
+      },
+      {
+        id: 'radar',
+        label: '📡 六路科技雷达',
+        subBadge: `${intelCount} 条情报`,
+        layer: 4,
+        group: 'knowledge',
+        forceX: 565,
+        forceY: 232,
+        r: 10.5,
+        pillW: 110,
+        detail: `第三排实时聚合 GitHub Trending / 7日飙升 / HN / HF 论文 / arXiv / 本地灵感卡（共 ${intelCount} 条）。`,
+        status: 'online',
+        statusLabel: `${intelCount} 条实时情报`,
+        deck: 3,
+        slot: 'radar'
       }
-    ]
+    )
 
-    const projList = projects.slice(0, 4)
-    projList.forEach((p, idx) => {
-      const span = projList.length > 1 ? 236 / (projList.length - 1) : 0
-      const fx = projList.length > 1 ? 92 + idx * span : CX
+    // L5: 全部主力 GitHub 代码与内容仓库（不截断、不漏第 5 仓！）
+    const allProjects = projects.slice(0, 8)
+    allProjects.forEach((p, idx) => {
+      const span = allProjects.length > 1 ? (W - 140) / (allProjects.length - 1) : 0
+      const fx = allProjects.length > 1 ? 70 + idx * span : CX
+      const syncText =
+        p.changes === 0 && p.ahead === 0 && p.behind === 0
+          ? `✓ ${p.branch ?? 'main'} 已同步`
+          : [
+              p.behind > 0 ? `↓${p.behind}` : '',
+              p.changes > 0 ? `✎${p.changes}` : '',
+              p.ahead > 0 ? `↑${p.ahead}` : ''
+            ]
+              .filter(Boolean)
+              .join(' ')
       rawNodes.push({
         id: p.id,
-        label: p.name.length > 8 ? p.name.slice(0, 7) + '…' : p.name,
+        label: p.name,
+        subBadge: syncText,
+        layer: 5,
         group: 'project',
         forceX: fx,
-        forceY: 256,
-        r: Math.min(11.5, 8 + p.commits.length),
-        detail: `${p.name} · ${p.branch ?? 'git'} · ↑${p.ahead} ↓${p.behind} ✎${p.changes}`,
-        status: p.error ? 'warn' : 'project',
-        statusLabel: p.error ? '仓库异常' : `↑${p.ahead} ↓${p.behind} ✎${p.changes}`,
+        forceY: 302,
+        r: 10.5,
+        pillW: Math.max(102, Math.min(126, p.name.length * 9 + 22)),
+        detail: `${p.name}（分支 ${p.branch ?? 'main'}）· ${syncText} · 最新提交：${p.commits[0]?.subject ?? '就绪'}`,
+        status: p.error ? 'warn' : p.changes > 0 || p.ahead > 0 ? 'warn' : 'project',
+        statusLabel: syncText,
+        slot: 'githubHome',
         project: p
       })
     })
 
-    // 按当前 layoutStyle 计算每节点锚点
-    const byGroupCounter = new Map<string, number>()
-    const groupTotals = new Map<string, number>()
-    for (const rn of rawNodes) {
-      const gk = rn.id === 'commander' || rn.id === 'command' ? rn.id : rn.group
-      groupTotals.set(gk, (groupTotals.get(gk) ?? 0) + 1)
+    const layerCounts = new Map<number, number>()
+    const layerIndices = new Map<number, number>()
+    for (const n of rawNodes) {
+      layerCounts.set(n.layer, (layerCounts.get(n.layer) ?? 0) + 1)
     }
 
     const baseNodes: Array<Omit<TopoNode, 'x' | 'y' | 'vx' | 'vy'>> = rawNodes.map((rn) => {
-      const gk = rn.id === 'commander' || rn.id === 'command' ? rn.id : rn.group
-      const idx = byGroupCounter.get(gk) ?? 0
-      byGroupCounter.set(gk, idx + 1)
-      const total = groupTotals.get(gk) ?? 1
-      const { ax, ay } = computeAnchor(layoutStyle, rn, idx, total)
+      const idx = layerIndices.get(rn.layer) ?? 0
+      layerIndices.set(rn.layer, idx + 1)
+      const total = layerCounts.get(rn.layer) ?? 1
+      const { ax, ay } = computeAnchor(layoutStyle, rn.layer, idx, total, rn.forceX, rn.forceY)
       return { ...rn, ax, ay }
     })
 
-    const linkList: TopoEdge[] = [
-      { from: 'commander', to: 'command', kind: 'human', active: true, weight: 2 },
-      { from: 'commander', to: 'minutes', kind: 'human', active: minSt.online, weight: 1.4 },
-      { from: 'commander', to: 'doubao', kind: 'human', active: doubaoSt.online, weight: 1.4 },
-      { from: 'command', to: 'doubao', kind: 'ensemble', active: doubaoSt.online, weight: 1 + Math.min(2, getTraffic('doubao') * 0.4) },
-      { from: 'command', to: 'gemini', kind: 'ensemble', active: geminiSt.online, weight: 1 + Math.min(2, getTraffic('gemini') * 0.4) },
-      { from: 'command', to: 'ag2', kind: 'ensemble', active: ag2St.online, weight: 1 + Math.min(2, getTraffic('antigravity2') * 0.4) },
-      { from: 'command', to: 'board', kind: 'ensemble', active: true, weight: 1.6 },
-      { from: 'command', to: 'obsidian', kind: 'ensemble', active: obsSt.online, weight: 1.1 },
-      { from: 'command', to: 'wiki', kind: 'ensemble', active: true, weight: 1.1 },
-      { from: 'obsidian', to: 'github', kind: 'ensemble', active: ghSt.online, weight: 1.1 },
-      { from: 'minutes', to: 'board', kind: 'ensemble', active: minSt.online, weight: 1.2 }
+    const edges: TopoEdge[] = [
+      { from: 'commander', to: 'command', kind: 'human', active: true, weight: 2.2 },
+      { from: 'command', to: 'doubao', kind: 'ensemble', active: true, weight: 1.7 },
+      { from: 'command', to: 'gemini', kind: 'ensemble', active: true, weight: 1.7 },
+      { from: 'command', to: 'board', kind: 'ensemble', active: true, weight: 1.9 },
+      { from: 'doubao', to: 'board', kind: 'ensemble', active: doubaoSt.online, weight: 1.3 },
+      { from: 'gemini', to: 'board', kind: 'ensemble', active: geminiSt.online, weight: 1.3 },
+      { from: 'board', to: 'obsidian', kind: 'ensemble', active: true, weight: 1.4 },
+      { from: 'board', to: 'wiki', kind: 'ensemble', active: true, weight: 1.2 },
+      { from: 'board', to: 'minutes', kind: 'ensemble', active: minSt.online, weight: 1.2 },
+      { from: 'board', to: 'github', kind: 'ensemble', active: true, weight: 1.4 },
+      { from: 'radar', to: 'board', kind: 'shared', active: true, weight: 1.4 },
+      { from: 'radar', to: 'obsidian', kind: 'shared', active: true, weight: 1.2 }
     ]
 
+    if (ag2St.online) {
+      edges.push({ from: 'command', to: 'ag2', kind: 'ensemble', active: true, weight: 1.4 })
+    }
+
     for (const ens of sharedList.slice(0, 4)) {
-      linkList.push({ from: 'board', to: ens.id, kind: 'shared', active: true, weight: 1.2 + Math.min(1.5, getTraffic(ens.id) * 0.35) })
-      if (ens.action === 'minutes') linkList.push({ from: ens.id, to: 'minutes', kind: 'shared', active: true, weight: 1.1 })
-      if (ens.action === 'm8-review') linkList.push({ from: ens.id, to: 'gemini', kind: 'shared', active: true, weight: 1.1 })
-      if (ens.action === 'git-check') linkList.push({ from: ens.id, to: 'github', kind: 'shared', active: true, weight: 1.1 })
+      edges.push({ from: 'board', to: ens.id, kind: 'shared', active: true, weight: 1.3 })
+      if (ens.action === 'minutes') edges.push({ from: ens.id, to: 'minutes', kind: 'shared', active: true, weight: 1.1 })
+      if (ens.action === 'm8-review') edges.push({ from: ens.id, to: 'gemini', kind: 'shared', active: true, weight: 1.2 })
+      if (ens.action === 'git-check') edges.push({ from: ens.id, to: 'github', kind: 'shared', active: true, weight: 1.2 })
+      if (ens.action === 'radar') edges.push({ from: ens.id, to: 'radar', kind: 'shared', active: true, weight: 1.2 })
     }
 
-    for (const p of projList) {
-      linkList.push({ from: 'board', to: p.id, kind: 'ensemble', active: true, weight: 1 + Math.min(1.6, getTraffic(p.id) * 0.4) })
-      if (p.vaultName) linkList.push({ from: 'obsidian', to: p.id, kind: 'ensemble', active: true, weight: 1 })
+    for (const p of allProjects) {
+      edges.push({ from: 'github', to: p.id, kind: 'repo', active: true, weight: 1.3 })
+      const matchesVault = Boolean(
+        p.vaultName ||
+          obsidianVaults.some((v) => v.path.toLowerCase() === p.repoPath.toLowerCase())
+      )
+      if (matchesVault) {
+        edges.push({ from: 'obsidian', to: p.id, kind: 'repo', active: true, weight: 1.1 })
+      }
     }
 
-    return { baseNodes, edges: linkList }
-  }, [dock, projects, intel, board, ensembles, layoutStyle])
+    return { baseNodes, edges }
+  }, [dock, projects, obsidianVaults, intel, board, ensembles, layoutStyle])
 
   edgesRef.current = graphSpec.edges
 
@@ -432,14 +536,14 @@ export const TopologyGraph: React.FC<Props> = ({ expanded = false, onJumpDeck })
     const prevById = new Map(simNodesRef.current.map((n) => [n.id, n]))
     simNodesRef.current = graphSpec.baseNodes.map((b) => {
       const old = prevById.get(b.id)
-      const keepUserPin = old?.userPinned && layoutStyle === 'force'
+      const keepPin = Boolean(old?.userPinned && layoutStyle === 'force')
       return {
         ...b,
-        x: old ? old.x : b.ax,
-        y: old ? old.y : b.ay,
-        vx: old ? old.vx : 0,
-        vy: old ? old.vy : 0,
-        userPinned: keepUserPin
+        x: keepPin && old ? old.x : b.ax,
+        y: keepPin && old ? old.y : b.ay,
+        vx: 0,
+        vy: 0,
+        userPinned: keepPin
       }
     })
     kickSim()
@@ -448,97 +552,35 @@ export const TopologyGraph: React.FC<Props> = ({ expanded = false, onJumpDeck })
 
   const kickSim = (): void => {
     if (rafRef.current) return
+    let frames = 0
     const step = (): void => {
-      rafRef.current = 0
-      const nodes = simNodesRef.current
-      const byId = new Map(nodes.map((n) => [n.id, n]))
-
-      // 仅力导向模式下施加节点斥力与弹簧边引力；轨道/层级模式平滑缓动吸附到精确轨道点
-      if (layoutStyle === 'force') {
-        for (let i = 0; i < nodes.length; i++) {
-          for (let j = i + 1; j < nodes.length; j++) {
-            const a = nodes[i]
-            const b = nodes[j]
-            const dx = b.x - a.x
-            const dy = b.y - a.y
-            const distSq = dx * dx + dy * dy + 1
-            const minDist = a.r + b.r + 24
-            if (distSq < minDist * minDist * 2.1) {
-              const dist = Math.sqrt(distSq)
-              const f = Math.min(3.4, 440 / distSq)
-              const fx = (dx / dist) * f
-              const fy = (dy / dist) * f
-              if (!a.pinned && !a.userPinned) {
-                a.vx -= fx * 0.44
-                a.vy -= fy * 0.44
-              }
-              if (!b.pinned && !b.userPinned) {
-                b.vx += fx * 0.44
-                b.vy += fy * 0.44
-              }
-            }
-          }
-        }
-
-        for (const e of edgesRef.current) {
-          const a = byId.get(e.from)
-          const b = byId.get(e.to)
-          if (!a || !b) continue
-          const dx = b.x - a.x
-          const dy = b.y - a.y
-          const dist = Math.hypot(dx, dy) || 1
-          const rest = e.kind === 'shared' ? 58 : 88
-          const pull = (dist - rest) * 0.011
-          const fx = (dx / dist) * pull
-          const fy = (dy / dist) * pull
-          if (!a.pinned && !a.userPinned) {
-            a.vx += fx
-            a.vy += fy
-          }
-          if (!b.pinned && !b.userPinned) {
-            b.vx -= fx
-            b.vy -= fy
-          }
-        }
+      frames += 1
+      const list = simNodesRef.current
+      let maxMove = 0
+      for (const n of list) {
+        if (n.pinned || n.userPinned) continue
+        const dx = (n.ax - n.x) * 0.22
+        const dy = (n.ay - n.y) * 0.22
+        n.x += dx
+        n.y += dy
+        maxMove = Math.max(maxMove, Math.abs(dx) + Math.abs(dy))
       }
-
-      let energy = 0
-      for (const n of nodes) {
-        const isDragged = dragRef.current?.type === 'node' && dragRef.current.nodeId === n.id
-        if (isDragged || n.userPinned) {
-          n.vx = 0
-          n.vy = 0
-          continue
-        }
-        const springK = layoutStyle === 'force' ? (n.pinned ? 0.22 : 0.085) : 0.18
-        n.vx += (n.ax - n.x) * springK
-        n.vy += (n.ay - n.y) * springK
-        n.vx *= layoutStyle === 'force' ? 0.82 : 0.72
-        n.vy *= layoutStyle === 'force' ? 0.82 : 0.72
-        n.x = Math.max(24, Math.min(W - 24, n.x + n.vx))
-        n.y = Math.max(18, Math.min(H - 18, n.y + n.vy))
-        energy += Math.abs(n.vx) + Math.abs(n.vy)
-      }
-
-      setTick((t) => (t + 1) & 0xffff)
-      if (energy > 0.08 || dragRef.current?.type === 'node') {
+      setTick((t) => (t + 1) % 10000)
+      if (frames < 36 && maxMove > 0.15 && effectiveFxTier !== 'low') {
         rafRef.current = requestAnimationFrame(step)
+      } else {
+        for (const n of list) {
+          if (!n.userPinned) {
+            n.x = n.ax
+            n.y = n.ay
+          }
+        }
+        setTick((t) => (t + 1) % 10000)
+        rafRef.current = 0
       }
     }
     rafRef.current = requestAnimationFrame(step)
   }
-
-  useEffect(() => {
-    const svg = svgRef.current
-    if (!svg || !expanded) return
-    const onWheel = (e: WheelEvent): void => {
-      e.preventDefault()
-      const delta = e.deltaY < 0 ? 0.14 : -0.14
-      setZoom((z) => Math.max(0.7, Math.min(2.4, +(z + delta).toFixed(2))))
-    }
-    svg.addEventListener('wheel', onWheel, { passive: false })
-    return () => svg.removeEventListener('wheel', onWheel)
-  }, [expanded])
 
   useEffect(() => {
     return () => {
@@ -546,126 +588,63 @@ export const TopologyGraph: React.FC<Props> = ({ expanded = false, onJumpDeck })
     }
   }, [])
 
-  const clientToSvg = (clientX: number, clientY: number): { x: number; y: number } => {
-    const svg = svgRef.current
-    if (!svg) return { x: 0, y: 0 }
-    const rect = svg.getBoundingClientRect()
-    const nx = ((clientX - rect.left) / Math.max(1, rect.width)) * W
-    const ny = ((clientY - rect.top) / Math.max(1, rect.height)) * H
-    return {
-      x: (nx - CX - pan.x) / zoom + CX,
-      y: (ny - CY - pan.y) / zoom + CY
-    }
-  }
-
-  const onSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>): void => {
-    const drag = dragRef.current
-    if (!drag) return
-    if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > 4) {
-      drag.moved = true
-    }
-    if (drag.type === 'node' && drag.nodeId) {
-      const pt = clientToSvg(e.clientX, e.clientY)
-      const n = simNodesRef.current.find((x) => x.id === drag.nodeId)
-      if (n) {
-        n.x = Math.max(22, Math.min(W - 22, pt.x))
-        n.y = Math.max(18, Math.min(H - 18, pt.y))
-        n.userPinned = true
-        kickSim()
-      }
-    } else if (drag.type === 'pan' && expanded) {
-      setPan({
-        x: drag.panStartX + (e.clientX - drag.startX) * 0.45,
-        y: drag.panStartY + (e.clientY - drag.startY) * 0.45
-      })
-    }
-  }
-
-  const onSvgPointerUp = (): void => {
-    const drag = dragRef.current
-    if (drag?.moved) {
-      suppressClickRef.current = true
-      requestAnimationFrame(() => {
-        suppressClickRef.current = false
-      })
-    }
-    dragRef.current = null
-    if (drag?.type === 'node') kickSim()
-  }
-
-  const unlockAllPins = (): void => {
-    for (const n of simNodesRef.current) n.userPinned = false
-    kickSim()
-    flashToast('星图节点已解锁并自动弹性重排')
-  }
-
   const nodes = simNodesRef.current
-  const byId = new Map(nodes.map((n) => [n.id, n]))
-  const q = searchText.trim().toLowerCase()
-  const matchesFilter = (n: TopoNode): boolean => {
-    if (groupFilter !== 'all' && n.group !== groupFilter) return false
-    if (q && !`${n.label} ${n.detail} ${n.id}`.toLowerCase().includes(q)) return false
-    return true
-  }
-
+  const nodeMap = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes])
   const activeFocusId = hoverId ?? selectedNode
-  const inspectedNode = selectedNode ? byId.get(selectedNode) ?? null : null
-  const hoveredNode = hoverId ? byId.get(hoverId) ?? null : null
-  const quickTargetNode = inspectedNode ?? hoveredNode
+  const inspectedNode = useMemo(
+    () => nodes.find((n) => n.id === selectedNode) ?? nodes.find((n) => n.id === hoverId) ?? nodes[1] ?? null,
+    [nodes, selectedNode, hoverId]
+  )
 
   const relatedBoard = useMemo(() => {
     if (!inspectedNode) return []
-    const key = inspectedNode.id.toLowerCase()
-    const lbl = inspectedNode.label.toLowerCase()
+    const kw = inspectedNode.label.replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+/, '').split(/[ (（·]/)[0].toLowerCase()
     return board
-      .filter((b) => {
-        const hay = `${b.ensembleId ?? ''} ${b.from} ${b.to} ${b.text}`.toLowerCase()
-        return hay.includes(key) || hay.includes(lbl)
-      })
-      .slice(0, 4)
+      .filter((b) => `${b.from} ${b.to} ${b.title ?? ''} ${b.text}`.toLowerCase().includes(kw))
+      .slice(0, 5)
   }, [board, inspectedNode])
+
+  const matchesFilter = (n: TopoNode): boolean => {
+    if (groupFilter !== 'all' && n.group !== groupFilter) return false
+    const q = searchText.trim().toLowerCase()
+    if (q && !`${n.label} ${n.detail} ${n.subBadge ?? ''}`.toLowerCase().includes(q)) return false
+    return true
+  }
 
   const handleInlineDispatch = async (slot: NativeSlotId): Promise<void> => {
     const text = quickPrompt.trim()
     if (!text || sending) return
     setSending(true)
-    playSfx('click', sound)
     try {
       const res = await window.starbridge.dispatchText({
         to: slot,
         text,
-        from: '星桥星图直连',
+        from: '星桥五层星图',
         ensembleId: slot,
         kind: 'dispatch'
       })
-      if (res.ok) {
-        setQuickPrompt('')
-        setPulseTarget(slot === 'antigravity2' ? 'ag2' : slot)
-        setTimeout(() => {
-          setPulseTarget(null)
-          if (expanded) setTopoExpanded(false)
-        }, 420)
-      }
-      flashToast(res.detail ?? (res.ok ? '已直连派单（请按回车确认）' : '派单失败'))
+      setQuickPrompt('')
+      flashToast(res.detail ?? '已投递至目标窗口')
     } finally {
       setSending(false)
     }
   }
 
-  const counts = {
-    ai: nodes.filter((n) => n.group === 'ai').length,
-    shared: nodes.filter((n) => n.group === 'shared').length,
-    project: nodes.filter((n) => n.group === 'project').length
+  const toSvgDelta = (dxClient: number, dyClient: number): { dx: number; dy: number } => {
+    const rect = svgRef.current?.getBoundingClientRect()
+    if (!rect || rect.width === 0 || rect.height === 0) return { dx: 0, dy: 0 }
+    return {
+      dx: (dxClient / rect.width) * (W / zoom),
+      dy: (dyClient / rect.height) * (H / zoom)
+    }
   }
 
-  const hasPinned = nodes.some((n) => n.userPinned)
-
   return (
-    <div className={`topo-wrap ${expanded ? 'expanded' : ''}`}>
+    <div className={`topo-root ${expanded ? 'expanded' : 'compact'}`}>
       {expanded && (
-        <div className="topo-command-bar">
+        <div className="topo-toolbar">
           <div className="topo-filter-pills">
-            {(['all', 'human', 'ai', 'shared', 'project', 'knowledge'] as const).map((g) => (
+            {(['all', 'human', 'ai', 'shared', 'knowledge', 'project'] as const).map((g) => (
               <button
                 key={g}
                 className={`mini-btn ${groupFilter === g ? 'accent' : ''}`}
@@ -679,20 +658,21 @@ export const TopologyGraph: React.FC<Props> = ({ expanded = false, onJumpDeck })
           <div className="topo-layout-pills">
             {(
               [
-                ['force', '🌌 力导向'],
-                ['orbital', '🪐 同心轨'],
-                ['hierarchy', '🧭 指挥链']
+                ['hierarchy', '🏛 五层清晰架构'],
+                ['orbital', '🪐 同心星轨'],
+                ['force', '⚡ 自由拖拽']
               ] as const
-            ).map(([k, label]) => (
+            ).map(([st, lbl]) => (
               <button
-                key={k}
-                className={`mini-btn ${layoutStyle === k ? 'accent' : ''}`}
+                key={st}
+                className={`mini-btn ${layoutStyle === st ? 'accent' : ''}`}
                 onClick={() => {
-                  playSfx('click', sound)
-                  setLayoutStyle(k)
+                  setLayoutStyle(st)
+                  setZoom(1)
+                  setPan({ x: 0, y: 0 })
                 }}
               >
-                {label}
+                {lbl}
               </button>
             ))}
           </div>
@@ -700,19 +680,14 @@ export const TopologyGraph: React.FC<Props> = ({ expanded = false, onJumpDeck })
           <div className="topo-zoom-controls">
             <input
               className="hud-input topo-search"
-              placeholder="搜节点..."
+              placeholder="搜仓库 / 知识库 / 编队..."
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
             />
-            {hasPinned && (
-              <button className="mini-btn accent" onClick={unlockAllPins}>
-                🔓 解锁
-              </button>
-            )}
-            <button className="mini-btn" onClick={() => setZoom((z) => Math.min(2.4, +(z + 0.2).toFixed(2)))}>
+            <button className="mini-btn" onClick={() => setZoom((z) => Math.min(1.8, Number((z + 0.2).toFixed(2))))}>
               +
             </button>
-            <button className="mini-btn" onClick={() => setZoom((z) => Math.max(0.7, +(z - 0.2).toFixed(2)))}>
+            <button className="mini-btn" onClick={() => setZoom((z) => Math.max(0.75, Number((z - 0.2).toFixed(2))))}>
               -
             </button>
             <button
@@ -731,14 +706,18 @@ export const TopologyGraph: React.FC<Props> = ({ expanded = false, onJumpDeck })
         </div>
       )}
 
-      <div className={`topo-stage-body ${expanded && inspectedNode ? 'with-inspector' : ''}`}>
+      <div className="topo-main-split">
         <svg
           ref={svgRef}
           viewBox={`0 0 ${W} ${H}`}
           className="topo-svg"
-          preserveAspectRatio="xMidYMid meet"
-          onPointerDown={(e) => {
+          onWheel={(e) => {
             if (!expanded) return
+            e.preventDefault()
+            setZoom((z) => Math.max(0.75, Math.min(1.85, Number((z + (e.deltaY < 0 ? 0.12 : -0.12)).toFixed(2)))))
+          }}
+          onPointerDown={(e) => {
+            if ((e.target as Element).closest('[data-interactive="true"]')) return
             dragRef.current = {
               type: 'pan',
               startX: e.clientX,
@@ -748,77 +727,106 @@ export const TopologyGraph: React.FC<Props> = ({ expanded = false, onJumpDeck })
               moved: false
             }
           }}
-          onPointerMove={onSvgPointerMove}
-          onPointerUp={onSvgPointerUp}
-          onPointerLeave={onSvgPointerUp}
+          onPointerMove={(e) => {
+            const d = dragRef.current
+            if (!d) return
+            const rawDx = e.clientX - d.startX
+            const rawDy = e.clientY - d.startY
+            if (Math.hypot(rawDx, rawDy) > 4) d.moved = true
+            if (d.type === 'pan' && expanded) {
+              const { dx, dy } = toSvgDelta(rawDx, rawDy)
+              setPan({ x: d.panStartX + dx, y: d.panStartY + dy })
+            } else if (d.type === 'node' && d.nodeId) {
+              const target = simNodesRef.current.find((n) => n.id === d.nodeId)
+              if (target) {
+                const { dx, dy } = toSvgDelta(e.movementX, e.movementY)
+                target.x = Math.max(45, Math.min(W - 45, target.x + dx))
+                target.y = Math.max(24, Math.min(H - 24, target.y + dy))
+                target.userPinned = true
+                setTick((t) => (t + 1) % 10000)
+              }
+            }
+          }}
+          onPointerUp={() => {
+            if (dragRef.current?.moved) suppressClickRef.current = true
+            dragRef.current = null
+          }}
         >
-          <g transform={`translate(${CX + pan.x} ${CY + pan.y}) scale(${zoom}) translate(${-CX} ${-CY})`}>
-            {/* 宇宙雷达辅助轨道圈（同心轨道模式清晰展示，力导向模式微淡衬底） */}
-            <g opacity={layoutStyle === 'orbital' ? 0.34 : 0.11} pointerEvents="none">
-              <ellipse cx={CX} cy={CY} rx="96" ry="74" fill="none" stroke="var(--accent)" strokeWidth="0.8" strokeDasharray="4 4" />
-              <ellipse cx={CX} cy={CY} rx="164" ry="114" fill="none" stroke="var(--accent)" strokeWidth="0.7" strokeDasharray="3 6" />
-              <line x1={CX - 180} y1={CY} x2={CX + 180} y2={CY} stroke="var(--accent)" strokeWidth="0.4" />
-              <line x1={CX} y1={CY - 125} x2={CX} y2={CY + 125} stroke="var(--accent)" strokeWidth="0.4" />
-            </g>
+          <g transform={`translate(${CX + pan.x}, ${CY + pan.y}) scale(${zoom}) translate(${-CX}, ${-CY})`}>
+            {/* 五层语义泳道底纹（层标题严格高于节点胶囊顶部 9px，零文字碰撞） */}
+            {layoutStyle === 'hierarchy' &&
+              LAYER_BANDS.map((band) => (
+                <g key={band.layer}>
+                  <rect
+                    x={10}
+                    y={band.y - 34}
+                    width={W - 20}
+                    height={58}
+                    rx={7}
+                    fill="rgba(10, 22, 44, 0.38)"
+                    stroke={band.color}
+                    strokeOpacity={0.2}
+                    strokeWidth={1}
+                  />
+                  {expanded && (
+                    <text
+                      x={18}
+                      y={band.y - 22}
+                      fill={band.color}
+                      fillOpacity={0.88}
+                      fontSize="8.2"
+                      fontWeight={700}
+                    >
+                      {band.title}
+                    </text>
+                  )}
+                </g>
+              ))}
 
-            {/* 层级边捆绑（线宽映射真实任务板流量） */}
-            {graphSpec.edges.map((e, i) => {
-              const a = byId.get(e.from)
-              const b = byId.get(e.to)
+            {/* 贝塞尔数据流连线 */}
+            {edgesRef.current.map((e, idx) => {
+              const a = nodeMap.get(e.from)
+              const b = nodeMap.get(e.to)
               if (!a || !b) return null
-              const visA = matchesFilter(a)
-              const visB = matchesFilter(b)
-              const cx = ((a.x + b.x) / 2) * 0.66 + CX * 0.34
-              const cy = ((a.y + b.y) / 2) * 0.66 + CY * 0.34
-              const isPulsing = pulseTarget !== null && (e.to === pulseTarget || e.from === pulseTarget)
-              const highlighted =
-                visA && visB && (!activeFocusId || activeFocusId === e.from || activeFocusId === e.to)
-              const stroke = isPulsing
-                ? '#fbbf24'
-                : e.kind === 'human'
+              const related = !activeFocusId || activeFocusId === e.from || activeFocusId === e.to
+              const stroke =
+                e.kind === 'human'
                   ? '#34d399'
                   : e.kind === 'shared'
                     ? '#f87171'
-                    : 'var(--accent)'
-              const d = `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${b.x.toFixed(1)} ${b.y.toFixed(1)}`
+                    : e.kind === 'repo'
+                      ? '#a78bfa'
+                      : '#38bdf8'
+              const midY = (a.y + b.y) * 0.5
+              const dPath = `M ${a.x} ${a.y} C ${a.x} ${midY}, ${b.x} ${midY}, ${b.x} ${b.y}`
               return (
-                <g key={`${e.from}-${e.to}-${i}`}>
-                  <path
-                    d={d}
-                    fill="none"
-                    stroke={stroke}
-                    strokeWidth={isPulsing ? 2.4 : highlighted && activeFocusId ? Math.max(1.7, e.weight) : e.weight}
-                    opacity={isPulsing ? 0.96 : highlighted ? (e.active ? 0.68 : 0.24) : 0.06}
-                  />
-                  {(isPulsing || (expanded && e.active && effectiveFxTier === 'high' && i % 3 === 0)) && (
-                    <circle r={isPulsing ? 2.8 : 1.7} fill={stroke} opacity="0.92">
-                      <animateMotion dur={isPulsing ? '0.9s' : `${3.2 + (i % 4)}s`} repeatCount="indefinite" path={d} />
-                    </circle>
-                  )}
-                </g>
+                <path
+                  key={`${e.from}-${e.to}-${idx}`}
+                  d={dPath}
+                  fill="none"
+                  stroke={stroke}
+                  strokeWidth={related && activeFocusId ? 2 : 1.25}
+                  strokeOpacity={!matchesFilter(a) || !matchesFilter(b) ? 0.08 : related ? 0.68 : 0.16}
+                  strokeDasharray={e.kind === 'shared' ? '4 3' : undefined}
+                />
               )
             })}
 
-            {/* 星球编队节点 + 实时在线遥测光环 */}
+            {/* 零截断宽幅胶囊节点（完整显示项目名 + 状态副标） */}
             {nodes.map((n) => {
               const color = GROUP_COLORS[n.group]
               const matched = matchesFilter(n)
               const isHot = hoverId === n.id
               const isSelected = selectedNode === n.id
-              const haloColor =
-                n.status === 'online'
-                  ? '#34d399'
-                  : n.status === 'warn'
-                    ? '#fbbf24'
-                    : n.status === 'shared'
-                      ? '#f87171'
-                      : 'transparent'
+              const pw = expanded ? n.pillW : Math.min(108, n.pillW)
+              const ph = expanded ? 32 : 24
 
               return (
                 <g
                   key={n.id}
                   data-interactive="true"
-                  style={{ cursor: 'grab' }}
+                  transform={`translate(${n.x}, ${n.y})`}
+                  style={{ cursor: 'pointer' }}
                   opacity={matched ? 1 : 0.16}
                   onMouseEnter={() => setHoverId(n.id)}
                   onMouseLeave={() => setHoverId(null)}
@@ -845,65 +853,64 @@ export const TopologyGraph: React.FC<Props> = ({ expanded = false, onJumpDeck })
                   }}
                   onDoubleClick={(e) => {
                     e.stopPropagation()
-                    if (n.deck && onJumpDeck) onJumpDeck(n.deck)
-                    if (n.nativeSlot) void window.starbridge.focusSlot(n.nativeSlot)
+                    if (n.project) {
+                      setTopoExpanded(false)
+                      setGitModalRepoPath(n.project.repoPath)
+                    } else {
+                      jumpAndExpandSlot(n.slot, n.deck)
+                    }
                   }}
                 >
-                  {/* 实时在线遥测外环 */}
-                  {haloColor !== 'transparent' && (
-                    <circle
-                      cx={n.x}
-                      cy={n.y}
-                      r={n.r + 3.2}
-                      fill="none"
-                      stroke={haloColor}
-                      strokeWidth="0.9"
-                      opacity={isSelected || isHot ? 0.95 : 0.42}
-                    />
-                  )}
-                  {(isSelected || isHot) && (
-                    <circle
-                      cx={n.x}
-                      cy={n.y}
-                      r={n.r + 6.5}
-                      fill="none"
-                      stroke={color}
-                      strokeWidth="1.2"
-                      strokeDasharray="3 2"
-                      opacity="0.92"
-                    />
-                  )}
-                  <circle
-                    cx={n.x}
-                    cy={n.y}
-                    r={n.r + (isHot ? 1.8 : 0)}
-                    fill={color}
-                    fillOpacity={n.status === 'offline' ? 0.36 : isHot || isSelected ? 0.98 : 0.84}
-                    stroke={n.status === 'offline' ? '#94a3b8' : '#e2f1ff'}
-                    strokeDasharray={n.status === 'offline' ? '2 2' : undefined}
-                    strokeWidth={isSelected ? 1.8 : isHot ? 1.4 : 0.75}
+                  <rect
+                    x={-pw / 2}
+                    y={-ph / 2}
+                    width={pw}
+                    height={ph}
+                    rx={6}
+                    fill={isSelected || isHot ? 'rgba(14, 34, 68, 0.96)' : 'rgba(7, 16, 34, 0.92)'}
+                    stroke={isSelected || isHot ? '#ffffff' : color}
+                    strokeWidth={isSelected ? 2 : isHot ? 1.6 : 1.2}
                   />
-                  {n.userPinned && (
-                    <circle cx={n.x + n.r * 0.7} cy={n.y - n.r * 0.7} r="2.2" fill="#fbbf24" />
-                  )}
+                  <circle
+                    cx={-pw / 2 + 8}
+                    cy={expanded && n.subBadge ? -5 : 0}
+                    r={3.2}
+                    fill={
+                      n.status === 'online'
+                        ? '#34d399'
+                        : n.status === 'warn'
+                          ? '#fbbf24'
+                          : color
+                    }
+                  />
                   <text
-                    x={n.x}
-                    y={n.y + n.r + 9.5}
+                    x={3}
+                    y={expanded && n.subBadge ? -2 : 3.5}
                     textAnchor="middle"
-                    fontSize={expanded ? 8.8 : 7.3}
-                    fontWeight={isSelected || isHot ? 700 : 500}
-                    fill="var(--text)"
-                    opacity={activeFocusId && !isHot && !isSelected ? 0.48 : 0.96}
+                    fill="#f0f9ff"
+                    fontSize={expanded ? '9.6' : '8.4'}
+                    fontWeight={700}
                   >
                     {n.label}
                   </text>
+                  {expanded && n.subBadge && (
+                    <text
+                      x={0}
+                      y={10.5}
+                      textAnchor="middle"
+                      fill={n.status === 'warn' ? '#fde68a' : '#93c5fd'}
+                      fontSize="7.8"
+                    >
+                      {n.subBadge}
+                    </text>
+                  )}
                 </g>
               )
             })}
           </g>
         </svg>
 
-        {/* 展开模式：右侧实操节点检视与直连派单面板 */}
+        {/* 展开模式：右侧节点详情与一键手风琴放大联动面板 */}
         {expanded && inspectedNode && (
           <aside className="topo-inspector">
             <div className="topo-inspector-head">
@@ -918,50 +925,26 @@ export const TopologyGraph: React.FC<Props> = ({ expanded = false, onJumpDeck })
             </div>
             <div className="topo-inspector-desc">{inspectedNode.detail}</div>
 
-            {/* 一键直达实操按钮组 */}
             <div className="topo-inspector-actions">
-              {inspectedNode.nativeSlot && (
-                <>
-                  {inspectedNode.status === 'offline' ? (
-                    <button
-                      className="hud-btn primary"
-                      onClick={async () => {
-                        const r = await window.starbridge.launchSlot(inspectedNode.nativeSlot!)
-                        flashToast(r.ok ? `正在启动 ${inspectedNode.label}` : r.error ?? '启动失败')
-                      }}
-                    >
-                      🚀 启动应用
-                    </button>
-                  ) : (
-                    <>
-                      <button
-                        className="hud-btn primary"
-                        onClick={() => {
-                          setTopoExpanded(false)
-                          if (inspectedNode.deck && onJumpDeck) onJumpDeck(inspectedNode.deck)
-                          void window.starbridge.focusSlot(inspectedNode.nativeSlot!)
-                        }}
-                      >
-                        🎯 聚焦窗口
-                      </button>
-                      <button
-                        className="hud-btn"
-                        onClick={() => void window.starbridge.snapSlotBack(inspectedNode.nativeSlot!)}
-                      >
-                        🧲 吸回格位
-                      </button>
-                    </>
-                  )}
-                  <button
-                    className="hud-btn"
-                    onClick={() => {
-                      setTopoExpanded(false)
-                      void window.starbridge.toggleFocus(inspectedNode.nativeSlot!)
-                    }}
-                  >
-                    ⤢ 放大此格
-                  </button>
-                </>
+              {inspectedNode.slot && (
+                <button
+                  className="hud-btn primary"
+                  onClick={() => jumpAndExpandSlot(inspectedNode.slot, inspectedNode.deck)}
+                >
+                  ⊞ 在三排手风琴放大此框
+                </button>
+              )}
+
+              {inspectedNode.nativeSlot && inspectedNode.status === 'offline' && (
+                <button
+                  className="hud-btn"
+                  onClick={async () => {
+                    const r = await window.starbridge.launchSlot(inspectedNode.nativeSlot!)
+                    flashToast(r.ok ? `🚀 正在启动 ${inspectedNode.label}` : r.error ?? '启动失败')
+                  }}
+                >
+                  🚀 启动软件
+                </button>
               )}
 
               {inspectedNode.ensembleId && (
@@ -983,6 +966,7 @@ export const TopologyGraph: React.FC<Props> = ({ expanded = false, onJumpDeck })
                     className="hud-btn primary"
                     onClick={async () => {
                       const p = inspectedNode.project!
+                      setTopoExpanded(false)
                       const res = await window.starbridge.dispatchText({
                         to: 'command',
                         text: p.continuePrompt,
@@ -993,44 +977,27 @@ export const TopologyGraph: React.FC<Props> = ({ expanded = false, onJumpDeck })
                       flashToast(res.detail ?? '已送往总控推进')
                     }}
                   >
-                    🚀 立即继续推进
+                    🚀 派给总控继续推进
+                  </button>
+                  <button
+                    className="hud-btn"
+                    onClick={() => {
+                      setTopoExpanded(false)
+                      setGitModalRepoPath(inspectedNode.project!.repoPath)
+                    }}
+                  >
+                    ⚡ Git同步面板
                   </button>
                   <button
                     className="hud-btn"
                     onClick={() => void window.starbridge.openPathExternal(inspectedNode.project!.repoPath)}
                   >
-                    📂 目录
+                    📂 打开目录
                   </button>
-                  <button
-                    className="hud-btn"
-                    onClick={() => void window.starbridge.openRepoInDesktop(inspectedNode.project!.repoPath)}
-                  >
-                    🐙 GH
-                  </button>
-                  {inspectedNode.project.vaultName && (
-                    <button
-                      className="hud-btn"
-                      onClick={() => void window.starbridge.openObsidianVault(inspectedNode.project!.vaultName!)}
-                    >
-                      💎 Obsidian
-                    </button>
-                  )}
                 </>
-              )}
-
-              {inspectedNode.deck && !inspectedNode.nativeSlot && (
-                <button
-                  className="hud-btn primary"
-                  onClick={() => {
-                    if (onJumpDeck) onJumpDeck(inspectedNode.deck!)
-                  }}
-                >
-                  🧭 跳转至甲板 {inspectedNode.deck}
-                </button>
               )}
             </div>
 
-            {/* AI 引擎星图直连派单 */}
             {inspectedNode.nativeSlot && AI_DISPATCH_SLOTS.has(inspectedNode.nativeSlot) && (
               <div className="topo-dispatch-box">
                 <div className="topo-inspector-sub">⚡ 星图直连光束派单（仅粘贴不回车）</div>
@@ -1057,7 +1024,6 @@ export const TopologyGraph: React.FC<Props> = ({ expanded = false, onJumpDeck })
               </div>
             )}
 
-            {/* 关联任务板动态 */}
             <div className="topo-inspector-sub" style={{ marginTop: 6 }}>
               关联任务留痕（{relatedBoard.length}）
             </div>
@@ -1080,73 +1046,15 @@ export const TopologyGraph: React.FC<Props> = ({ expanded = false, onJumpDeck })
         )}
       </div>
 
-      {/* 底部：侧栏紧凑实操条 / 展开态图例 */}
-      {!expanded && quickTargetNode ? (
-        <div className="topo-quick-bar">
-          <span className="topo-quick-label" title={quickTargetNode.detail}>
-            <i style={{ color: GROUP_COLORS[quickTargetNode.group] }}>●</i> {quickTargetNode.label} · {quickTargetNode.statusLabel}
-          </span>
-          <div className="topo-quick-btns">
-            {quickTargetNode.nativeSlot && (
-              <button
-                className="mini-btn accent"
-                onClick={() => {
-                  if (quickTargetNode.status === 'offline') {
-                    void window.starbridge.launchSlot(quickTargetNode.nativeSlot!)
-                  } else {
-                    if (quickTargetNode.deck && onJumpDeck) onJumpDeck(quickTargetNode.deck)
-                    void window.starbridge.focusSlot(quickTargetNode.nativeSlot!)
-                  }
-                }}
-              >
-                {quickTargetNode.status === 'offline' ? '启动' : '聚焦'}
-              </button>
-            )}
-            {quickTargetNode.ensembleId && (
-              <button
-                className="mini-btn shared-btn"
-                onClick={async () => {
-                  const res = await window.starbridge.triggerEnsemble(quickTargetNode.ensembleId!)
-                  flashToast(res.detail ?? `已触发 ${quickTargetNode.label}`)
-                }}
-              >
-                触发
-              </button>
-            )}
-            {quickTargetNode.project && (
-              <button
-                className="mini-btn accent"
-                onClick={async () => {
-                  const p = quickTargetNode.project!
-                  const res = await window.starbridge.dispatchText({
-                    to: 'command',
-                    text: p.continuePrompt,
-                    from: p.name,
-                    ensembleId: p.id,
-                    kind: 'continue'
-                  })
-                  flashToast(res.detail ?? '已送往总控')
-                }}
-              >
-                继续
-              </button>
-            )}
-            <button className="mini-btn" onClick={() => setTopoExpanded(true)}>
-              详情
-            </button>
-          </div>
-        </div>
-      ) : (
-        <div className="topo-legend">
-          <span>
-            <i style={{ color: '#34d399' }}>●</i> 指挥官{' '}
-            <i style={{ color: '#38bdf8' }}>●</i> AI({counts.ai}){' '}
-            <i style={{ color: '#f87171' }}>●</i> Shared({counts.shared}){' '}
-            <i style={{ color: '#a78bfa' }}>●</i> 项目({counts.project}){' '}
-            <i style={{ color: '#60a5fa' }}>●</i> 知识代码 · 单击节点可实操，拖拽可固定
-          </span>
-        </div>
-      )}
+      <div className="topo-legend">
+        <span>
+          <i style={{ color: '#34d399' }}>●</i> L1指挥与总控{' '}
+          <i style={{ color: '#38bdf8' }}>●</i> L2双AI引擎{' '}
+          <i style={{ color: '#f87171' }}>●</i> L3共享任务流{' '}
+          <i style={{ color: '#60a5fa' }}>●</i> L4知识({obsidianVaults.length}库)&情报{' '}
+          <i style={{ color: '#a78bfa' }}>●</i> L5主力仓({projects.length}仓) · 双击节点自动放大对应框
+        </span>
+      </div>
     </div>
   )
 }
